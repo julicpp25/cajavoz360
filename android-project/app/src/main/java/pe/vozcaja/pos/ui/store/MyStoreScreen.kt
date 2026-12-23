@@ -244,10 +244,26 @@ fun MyStoreScreen(
         item {
             Text("Copia de seguridad y sin internet", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Text(
-                text = "Para dictar sin conexión, descarga Español offline en Ajustes de voz de Google.",
+                text = "Para dictar sin conexión, descarga Español (Estados Unidos) o Español (España) offline en Ajustes de voz.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            OutlinedButton(
+                onClick = {
+                    val candidates = listOf(
+                        Intent("com.android.settings.VOICE_INPUT_SETTINGS"),
+                        Intent(android.provider.Settings.ACTION_INPUT_METHOD_SETTINGS),
+                        Intent(android.provider.Settings.ACTION_SETTINGS)
+                    )
+                    for (candidate in candidates) {
+                        val ok = runCatching { context.startActivity(candidate) }.isSuccess
+                        if (ok) break
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+            ) {
+                Text("Configurar voz sin internet")
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
                 Button(
                     onClick = {

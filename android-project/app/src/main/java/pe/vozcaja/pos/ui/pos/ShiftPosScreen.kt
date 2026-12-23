@@ -4,7 +4,10 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.provider.Settings
 import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -40,6 +43,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -73,6 +77,17 @@ private fun isDeviceOnline(context: Context): Boolean {
     return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
 }
 
+private fun openOfflineVoiceSettings(context: Context) {
+    val candidates = listOf(
+        Intent("com.android.settings.VOICE_INPUT_SETTINGS"),
+        Intent(Settings.ACTION_INPUT_METHOD_SETTINGS),
+        Intent(Settings.ACTION_SETTINGS)
+    )
+    for (candidate in candidates) {
+        if (runCatching { context.startActivity(candidate) }.isSuccess) break
+    }
+}
+
 @Composable
 fun ShiftPosScreen(
     store: Store?,
@@ -88,7 +103,19 @@ fun ShiftPosScreen(
     val rubric = remember(activeStore.rubricId, activeStore.category) {
         RubricCatalog.resolveForStore(activeStore.rubricId, activeStore.category)
     }
-    val online = remember { isDeviceOnline(context) }
+    var online by remember { mutableStateOf(isDeviceOnline(context)) }
+    DisposableEffect(context) {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) { online = true }
+            override fun onLost(network: Network) { online = isDeviceOnline(context) }
+        }
+        val req = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        runCatching { cm?.registerNetworkCallback(req, callback) }
+        onDispose { runCatching { cm?.unregisterNetworkCallback(callback) } }
+    }
 
     val salesFlow = remember(activeStore.id) { repository.observeStoreSales(activeStore.id) }
     val allSales by salesFlow.collectAsState(initial = emptyList())
@@ -186,6 +213,8 @@ fun ShiftPosScreen(
             val heard = matches?.firstOrNull().orEmpty()
             if (heard.isNotBlank()) loadForConfirmation(heard)
             else errorMessage = "No se escuchó ninguna frase. Intenta nuevamente."
+        } else if (!isDeviceOnline(context)) {
+            errorMessage = "Sin conexión y sin paquete de voz offline. Descarga Español offline en Ajustes o toca ${rubric.labelCatalog}."
         }
     }
 
@@ -196,16 +225,28 @@ fun ShiftPosScreen(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         if (!online) {
-            Text(
-                text = "Sin conexión · tus ventas se guardan en el teléfono.",
-                style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFF92400E),
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
                     .background(Color(0xFFFFFBEB))
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
-            )
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Sin internet · todo se guarda local.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFF92400E),
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = { openOfflineVoiceSettings(context) },
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                ) {
+                    Text("Voz offline", style = MaterialTheme.typography.bodySmall)
+                }
+            }
         }
 
         Row(
@@ -238,13 +279,24 @@ fun ShiftPosScreen(
         ) {
             Button(
                 onClick = {
+                    val currentlyOnline = isDeviceOnline(context)
+                    online = currentlyOnline
                     val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                         putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-PE")
+                        // es-PE suele no tener paquete offline; sin internet pedimos modo offline con es-US
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (currentlyOnline) "es-PE" else "es-US")
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, if (currentlyOnline) "es-PE" else "es-US")
+                        if (!currentlyOnline) {
+                            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                        }
                         putExtra(RecognizerIntent.EXTRA_PROMPT, "Ej. ${rubric.voiceExamples.first()}")
                     }
                     runCatching { voiceLauncher.launch(intent) }.onFailure {
-                        errorMessage = "Voz no disponible ahora. Escribe abajo o elige de ${rubric.labelCatalog.lowercase()}."
+                        errorMessage = if (!currentlyOnline) {
+                            "Sin red y sin paquete de voz offline. Descárgalo en Ajustes o elige de ${rubric.labelCatalog.lowercase()}."
+                        } else {
+                            "Voz no disponible ahora. Escribe abajo o elige de ${rubric.labelCatalog.lowercase()}."
+                        }
                     }
                 },
                 shape = CircleShape,

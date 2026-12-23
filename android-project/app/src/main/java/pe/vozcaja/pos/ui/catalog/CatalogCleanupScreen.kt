@@ -3,13 +3,16 @@ package pe.vozcaja.pos.ui.catalog
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
@@ -32,6 +35,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import pe.vozcaja.pos.core.rubric.RubricCatalog
+import pe.vozcaja.pos.data.model.CatalogItem
 import pe.vozcaja.pos.data.model.Store
 import pe.vozcaja.pos.data.repository.FirestoreRepository
 import java.text.Normalizer
@@ -65,6 +69,7 @@ fun CatalogCleanupScreen(
             .map { (key, list) -> Triple(key, list.first().itemName, list.map { it.amount }.average()) }
     }
 
+    // Formulario para crear o completar desde dictados por voz
     var itemName by remember { mutableStateOf("") }
     var barcode by remember { mutableStateOf("") }
     var refPrice by remember { mutableStateOf("") }
@@ -72,6 +77,26 @@ fun CatalogCleanupScreen(
     var trackStock by remember { mutableStateOf(rubric.defaultTrackStock) }
     var stockText by remember { mutableStateOf("5") }
     var feedback by remember { mutableStateOf<String?>(null) }
+
+    // Diálogo de edición completa (precio, stock, nombre, nota, código o eliminar)
+    var editingItem by remember { mutableStateOf<CatalogItem?>(null) }
+    var editName by remember { mutableStateOf("") }
+    var editPrice by remember { mutableStateOf("") }
+    var editNote by remember { mutableStateOf("") }
+    var editBarcode by remember { mutableStateOf("") }
+    var editTrackStock by remember { mutableStateOf(false) }
+    var editStockText by remember { mutableStateOf("0") }
+    var deleteConfirmItem by remember { mutableStateOf<CatalogItem?>(null) }
+
+    fun openEditor(item: CatalogItem) {
+        editingItem = item
+        editName = item.name
+        editPrice = String.format(Locale.US, "%.2f", item.referencePrice).removeSuffix(".00")
+        editNote = item.note.orEmpty()
+        editBarcode = item.barcode
+        editTrackStock = item.trackStock
+        editStockText = item.stock.toString()
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(20.dp),
@@ -189,7 +214,7 @@ fun CatalogCleanupScreen(
         }
         items(catalog, key = { it.id }) { item ->
             Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(item.name, fontWeight = FontWeight.Medium)
                         Text(
@@ -205,17 +230,145 @@ fun CatalogCleanupScreen(
                         color = if (item.trackStock && item.stock <= item.lowStockThreshold) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
                     )
                 }
-                if (item.trackStock) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(1, 5, 12).forEach { delta ->
-                            OutlinedButton(onClick = {
-                                scope.launch { repository.adjustProductStock(activeStore.id, item.id, delta) }
-                            }) { Text("+$delta") }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (item.trackStock) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            listOf(-1, 1, 5, 12).forEach { delta ->
+                                OutlinedButton(onClick = {
+                                    scope.launch { repository.adjustProductStock(activeStore.id, item.id, delta) }
+                                }) { Text(if (delta > 0) "+$delta" else "$delta") }
+                            }
                         }
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                    TextButton(onClick = { openEditor(item) }) {
+                        Text("Editar")
                     }
                 }
             }
             HorizontalDivider()
         }
+    }
+
+    editingItem?.let { current ->
+        AlertDialog(
+            onDismissRequest = { editingItem = null },
+            title = { Text("Editar ${rubric.labelCatalogSingular.lowercase()}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = editName,
+                        onValueChange = { editName = it },
+                        label = { Text("Nombre") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = editPrice,
+                        onValueChange = { editPrice = it },
+                        label = { Text("Precio (S/)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = editNote,
+                        onValueChange = { editNote = it },
+                        label = { Text("${rubric.labelNote} (opcional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = editBarcode,
+                        onValueChange = { editBarcode = it },
+                        label = { Text("Código de barras / QR (opcional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = editTrackStock, onCheckedChange = { editTrackStock = it })
+                            Text("Controlar stock", style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (editTrackStock) {
+                            OutlinedTextField(
+                                value = editStockText,
+                                onValueChange = { if (it.all(Char::isDigit)) editStockText = it },
+                                label = { Text("Stock") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier.weight(0.5f)
+                            )
+                        }
+                    }
+                    TextButton(
+                        onClick = {
+                            deleteConfirmItem = current
+                            editingItem = null
+                        },
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                    ) {
+                        Text("Eliminar ${rubric.labelCatalogSingular.lowercase()}")
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = editName.isNotBlank() && (editPrice.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0.0,
+                    onClick = {
+                        scope.launch {
+                            repository.saveCatalogProduct(
+                                storeId = activeStore.id,
+                                name = editName,
+                                barcode = editBarcode,
+                                referencePrice = editPrice.replace(',', '.').toDoubleOrNull() ?: current.referencePrice,
+                                note = editNote,
+                                trackStock = editTrackStock,
+                                stock = editStockText.toIntOrNull() ?: 0,
+                                itemId = current.id
+                            ).onSuccess {
+                                feedback = "Actualizado: $editName"
+                                editingItem = null
+                            }.onFailure { feedback = it.message }
+                        }
+                    }
+                ) { Text("Guardar cambios") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingItem = null }) { Text("Cancelar") }
+            }
+        )
+    }
+
+    deleteConfirmItem?.let { victim ->
+        AlertDialog(
+            onDismissRequest = { deleteConfirmItem = null },
+            title = { Text("Eliminar ${victim.name}") },
+            text = { Text("Se quitará de la lista guardada. Tus ventas pasadas no se borrarán.") },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    onClick = {
+                        scope.launch {
+                            repository.deleteCatalogProduct(activeStore.id, victim.id)
+                            feedback = "Eliminado: ${victim.name}"
+                            deleteConfirmItem = null
+                        }
+                    }
+                ) { Text("Eliminar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteConfirmItem = null }) { Text("Cancelar") }
+            }
+        )
     }
 }

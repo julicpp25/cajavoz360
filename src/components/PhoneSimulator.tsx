@@ -91,6 +91,7 @@ interface PhoneSimulatorProps {
   onCloseShift: (sentWhatsapp: boolean, closedWithoutWhatsapp?: boolean) => void;
   onVerifyOwnerPin: (storeId: string, pin: string) => Promise<boolean>;
   onAssignBarcode: (payload: {
+    itemId?: string;
     normalizedKey: string;
     itemName: string;
     barcode: string;
@@ -100,6 +101,7 @@ interface PhoneSimulatorProps {
     stock?: number;
     lowStockThreshold?: number;
   }) => void;
+  onDeleteCatalogItem: (itemId: string) => void;
   onAdjustStock: (itemId: string, delta: number) => void;
   onUpdateStore: (
     storeId: string,
@@ -175,6 +177,7 @@ export function PhoneSimulator({
   onCloseShift,
   onVerifyOwnerPin,
   onAssignBarcode,
+  onDeleteCatalogItem,
   onAdjustStock,
   onUpdateStore,
   onAddEmployee,
@@ -1010,8 +1013,8 @@ export function PhoneSimulator({
                         </button>
                       </div>
                       <p className="text-[11px] text-slate-500">
-                        En el APK de prueba escribes tu correo directo; al activar Firebase real se
-                        abre el selector oficial de Google.
+                        En Android se abre el selector nativo de cuentas Google del celular
+                        (funciona incluso sin internet ni Firebase configurado).
                       </p>
                       <div className="divide-y divide-slate-100">
                         {googleAccounts.map((acc) => (
@@ -1912,16 +1915,17 @@ export function PhoneSimulator({
 
                             <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-slate-100">
                               <div className="flex gap-1">
-                                {[1, 5, 12].map((delta) => (
-                                  <button
-                                    key={delta}
-                                    type="button"
-                                    onClick={() => onAdjustStock(item.id, delta)}
-                                    className="px-2 py-1 text-[10.5px] font-medium rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 tabular-nums"
-                                  >
-                                    +{delta}
-                                  </button>
-                                ))}
+                                {item.trackStock &&
+                                  [-1, 1, 5, 12].map((delta) => (
+                                    <button
+                                      key={delta}
+                                      type="button"
+                                      onClick={() => onAdjustStock(item.id, delta)}
+                                      className="px-2 py-1 text-[10.5px] font-medium rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 tabular-nums"
+                                    >
+                                      {delta > 0 ? `+${delta}` : delta}
+                                    </button>
+                                  ))}
                               </div>
                               <button
                                 type="button"
@@ -1950,6 +1954,7 @@ export function PhoneSimulator({
                                     type="text"
                                     value={structuredNameDraft}
                                     onChange={(e) => setStructuredNameDraft(e.target.value)}
+                                    placeholder="Nombre"
                                     className="flex-[1.5] min-w-0 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200"
                                   />
                                   <input
@@ -1957,6 +1962,7 @@ export function PhoneSimulator({
                                     inputMode="decimal"
                                     value={priceDraft}
                                     onChange={(e) => setPriceDraft(e.target.value)}
+                                    placeholder="S/"
                                     className="w-20 px-2.5 py-1.5 text-xs font-mono rounded-lg border border-slate-200"
                                   />
                                 </div>
@@ -1966,6 +1972,13 @@ export function PhoneSimulator({
                                   onChange={(e) => setNoteDraft(e.target.value)}
                                   placeholder={rubric.labelNote}
                                   className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-200"
+                                />
+                                <input
+                                  type="text"
+                                  value={barcodeDraft}
+                                  onChange={(e) => setBarcodeDraft(e.target.value)}
+                                  placeholder="Código de barras / QR (opcional)"
+                                  className="w-full px-2.5 py-1.5 text-xs font-mono rounded-lg border border-slate-200"
                                 />
                                 <div className="flex items-center justify-between text-[11px]">
                                   <label className="flex items-center gap-1.5 text-slate-700">
@@ -1990,6 +2003,7 @@ export function PhoneSimulator({
                                   <button
                                     onClick={() => {
                                       onAssignBarcode({
+                                        itemId: item.id,
                                         normalizedKey: item.normalizedKey,
                                         itemName: structuredNameDraft.trim() || item.name,
                                         barcode: barcodeDraft.trim(),
@@ -2016,6 +2030,16 @@ export function PhoneSimulator({
                                     Cerrar
                                   </button>
                                 </div>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onDeleteCatalogItem(item.id);
+                                    setEditingItemKey(null);
+                                  }}
+                                  className="w-full py-1 text-[11px] font-medium text-[#B91C1C] hover:underline"
+                                >
+                                  Eliminar {rubric.labelCatalogSingular.toLowerCase()}
+                                </button>
                               </div>
                             )}
                           </div>

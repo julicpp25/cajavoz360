@@ -411,6 +411,10 @@ fun RoleSelectorScreen(
     summary: 'Registro multitienda con Categoría, Sub-rubro, etiquetas y color dinámico, último correo recordado y botón Google inteligente.',
     content: `package pe.vozcaja.pos.ui.auth
 
+import android.accounts.AccountManager
+import android.app.Activity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -427,11 +431,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -446,21 +453,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.launch
 import pe.vozcaja.pos.core.rubric.RubricCatalog
 import pe.vozcaja.pos.data.model.Store
-import pe.vozcaja.pos.data.repository.GoogleAccountPicker
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -469,11 +472,7 @@ fun OwnerAuthScreen(
     onBack: () -> Unit,
     onSuccess: (Store) -> Unit
 ) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val picker = remember(context) { GoogleAccountPicker(context) }
     val state by viewModel.uiState.collectAsState()
-    val isPlaceholder = remember { viewModel.isPlaceholderFirebase() }
 
     var mode by remember { mutableIntStateOf(0) } // 0 = Registrar, 1 = Ya tengo cuenta
     var email by remember { mutableStateOf(viewModel.getLastOwnerEmail()) }
@@ -485,6 +484,19 @@ fun OwnerAuthScreen(
     var selectedSubCategory by remember { mutableStateOf(RubricCatalog.all.first().subCategories.first()) }
     var categoryMenuOpen by remember { mutableStateOf(false) }
     var subCategoryMenuOpen by remember { mutableStateOf(false) }
+
+    // Selector nativo del sistema Android: lista las cuentas Google del celular sin requerir Firebase ni internet
+    val accountChooserLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val chosenEmail = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
+            if (!chosenEmail.isNullOrBlank()) {
+                email = chosenEmail
+                viewModel.onGooglePickerError("Correo seleccionado: \$chosenEmail")
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.refreshTrialConfig()
@@ -525,26 +537,27 @@ fun OwnerAuthScreen(
             modifier = Modifier.fillMaxWidth()
         )
 
-        // Solo mostramos el selector de Google cuando hay Firebase real configurado
-        if (!isPlaceholder) {
-            OutlinedButton(
-                onClick = {
-                    scope.launch {
-                        picker.pickAccount()
-                            .onSuccess { acc -> viewModel.onGoogleAccountPicked(acc.idToken, acc.email) }
-                            .onFailure { err -> viewModel.onGooglePickerError(err.message ?: "Ingresa tu correo arriba.") }
+        OutlinedButton(
+            onClick = {
+                val intent = AccountManager.newChooseAccountIntent(
+                    null,
+                    null,
+                    arrayOf("com.google"),
+                    null,
+                    null,
+                    null,
+                    null
+                )
+                runCatching { accountChooserLauncher.launch(intent) }
+                    .onFailure {
+                        viewModel.onGooglePickerError("No se pudo abrir el selector del celular. Escribe tu correo arriba.")
                     }
-                },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Elegir cuenta Google del celular (opcional)")
-            }
-        } else {
-            Text(
-                text = "Modo prueba: escribe tu correo directo arriba (el selector Google se activa al conectar Firebase real).",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(Icons.Default.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.size(8.dp))
+            Text("Elegir correo del celular")
         }
 
         if (mode == 0) {
@@ -1198,10 +1211,26 @@ fun MyStoreScreen(
         item {
             Text("Copia de seguridad y sin internet", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Text(
-                text = "Para dictar sin conexión, descarga Español offline en Ajustes de voz de Google.",
+                text = "Para dictar sin conexión, descarga Español (Estados Unidos) o Español (España) offline en Ajustes de voz.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            OutlinedButton(
+                onClick = {
+                    val candidates = listOf(
+                        Intent("com.android.settings.VOICE_INPUT_SETTINGS"),
+                        Intent(android.provider.Settings.ACTION_INPUT_METHOD_SETTINGS),
+                        Intent(android.provider.Settings.ACTION_SETTINGS)
+                    )
+                    for (candidate in candidates) {
+                        val ok = runCatching { context.startActivity(candidate) }.isSuccess
+                        if (ok) break
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+            ) {
+                Text("Configurar voz sin internet")
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
                 Button(
                     onClick = {
@@ -1340,7 +1369,10 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.provider.Settings
 import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -1376,6 +1408,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -1409,6 +1442,17 @@ private fun isDeviceOnline(context: Context): Boolean {
     return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
 }
 
+private fun openOfflineVoiceSettings(context: Context) {
+    val candidates = listOf(
+        Intent("com.android.settings.VOICE_INPUT_SETTINGS"),
+        Intent(Settings.ACTION_INPUT_METHOD_SETTINGS),
+        Intent(Settings.ACTION_SETTINGS)
+    )
+    for (candidate in candidates) {
+        if (runCatching { context.startActivity(candidate) }.isSuccess) break
+    }
+}
+
 @Composable
 fun ShiftPosScreen(
     store: Store?,
@@ -1424,7 +1468,19 @@ fun ShiftPosScreen(
     val rubric = remember(activeStore.rubricId, activeStore.category) {
         RubricCatalog.resolveForStore(activeStore.rubricId, activeStore.category)
     }
-    val online = remember { isDeviceOnline(context) }
+    var online by remember { mutableStateOf(isDeviceOnline(context)) }
+    DisposableEffect(context) {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) { online = true }
+            override fun onLost(network: Network) { online = isDeviceOnline(context) }
+        }
+        val req = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        runCatching { cm?.registerNetworkCallback(req, callback) }
+        onDispose { runCatching { cm?.unregisterNetworkCallback(callback) } }
+    }
 
     val salesFlow = remember(activeStore.id) { repository.observeStoreSales(activeStore.id) }
     val allSales by salesFlow.collectAsState(initial = emptyList())
@@ -1522,6 +1578,8 @@ fun ShiftPosScreen(
             val heard = matches?.firstOrNull().orEmpty()
             if (heard.isNotBlank()) loadForConfirmation(heard)
             else errorMessage = "No se escuchó ninguna frase. Intenta nuevamente."
+        } else if (!isDeviceOnline(context)) {
+            errorMessage = "Sin conexión y sin paquete de voz offline. Descarga Español offline en Ajustes o toca \${rubric.labelCatalog}."
         }
     }
 
@@ -1532,16 +1590,28 @@ fun ShiftPosScreen(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         if (!online) {
-            Text(
-                text = "Sin conexión · tus ventas se guardan en el teléfono.",
-                style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFF92400E),
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
                     .background(Color(0xFFFFFBEB))
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
-            )
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Sin internet · todo se guarda local.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFF92400E),
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = { openOfflineVoiceSettings(context) },
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                ) {
+                    Text("Voz offline", style = MaterialTheme.typography.bodySmall)
+                }
+            }
         }
 
         Row(
@@ -1574,13 +1644,24 @@ fun ShiftPosScreen(
         ) {
             Button(
                 onClick = {
+                    val currentlyOnline = isDeviceOnline(context)
+                    online = currentlyOnline
                     val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                         putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-PE")
+                        // es-PE suele no tener paquete offline; sin internet pedimos modo offline con es-US
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (currentlyOnline) "es-PE" else "es-US")
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, if (currentlyOnline) "es-PE" else "es-US")
+                        if (!currentlyOnline) {
+                            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                        }
                         putExtra(RecognizerIntent.EXTRA_PROMPT, "Ej. \${rubric.voiceExamples.first()}")
                     }
                     runCatching { voiceLauncher.launch(intent) }.onFailure {
-                        errorMessage = "Voz no disponible ahora. Escribe abajo o elige de \${rubric.labelCatalog.lowercase()}."
+                        errorMessage = if (!currentlyOnline) {
+                            "Sin red y sin paquete de voz offline. Descárgalo en Ajustes o elige de \${rubric.labelCatalog.lowercase()}."
+                        } else {
+                            "Voz no disponible ahora. Escribe abajo o elige de \${rubric.labelCatalog.lowercase()}."
+                        }
                     }
                 },
                 shape = CircleShape,
@@ -1839,13 +1920,16 @@ fun ShiftPosScreen(
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
@@ -1868,6 +1952,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import pe.vozcaja.pos.core.rubric.RubricCatalog
+import pe.vozcaja.pos.data.model.CatalogItem
 import pe.vozcaja.pos.data.model.Store
 import pe.vozcaja.pos.data.repository.FirestoreRepository
 import java.text.Normalizer
@@ -1901,6 +1986,7 @@ fun CatalogCleanupScreen(
             .map { (key, list) -> Triple(key, list.first().itemName, list.map { it.amount }.average()) }
     }
 
+    // Formulario para crear o completar desde dictados por voz
     var itemName by remember { mutableStateOf("") }
     var barcode by remember { mutableStateOf("") }
     var refPrice by remember { mutableStateOf("") }
@@ -1908,6 +1994,26 @@ fun CatalogCleanupScreen(
     var trackStock by remember { mutableStateOf(rubric.defaultTrackStock) }
     var stockText by remember { mutableStateOf("5") }
     var feedback by remember { mutableStateOf<String?>(null) }
+
+    // Diálogo de edición completa (precio, stock, nombre, nota, código o eliminar)
+    var editingItem by remember { mutableStateOf<CatalogItem?>(null) }
+    var editName by remember { mutableStateOf("") }
+    var editPrice by remember { mutableStateOf("") }
+    var editNote by remember { mutableStateOf("") }
+    var editBarcode by remember { mutableStateOf("") }
+    var editTrackStock by remember { mutableStateOf(false) }
+    var editStockText by remember { mutableStateOf("0") }
+    var deleteConfirmItem by remember { mutableStateOf<CatalogItem?>(null) }
+
+    fun openEditor(item: CatalogItem) {
+        editingItem = item
+        editName = item.name
+        editPrice = String.format(Locale.US, "%.2f", item.referencePrice).removeSuffix(".00")
+        editNote = item.note.orEmpty()
+        editBarcode = item.barcode
+        editTrackStock = item.trackStock
+        editStockText = item.stock.toString()
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(20.dp),
@@ -2025,7 +2131,7 @@ fun CatalogCleanupScreen(
         }
         items(catalog, key = { it.id }) { item ->
             Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(item.name, fontWeight = FontWeight.Medium)
                         Text(
@@ -2041,18 +2147,146 @@ fun CatalogCleanupScreen(
                         color = if (item.trackStock && item.stock <= item.lowStockThreshold) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
                     )
                 }
-                if (item.trackStock) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(1, 5, 12).forEach { delta ->
-                            OutlinedButton(onClick = {
-                                scope.launch { repository.adjustProductStock(activeStore.id, item.id, delta) }
-                            }) { Text("+\$delta") }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (item.trackStock) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            listOf(-1, 1, 5, 12).forEach { delta ->
+                                OutlinedButton(onClick = {
+                                    scope.launch { repository.adjustProductStock(activeStore.id, item.id, delta) }
+                                }) { Text(if (delta > 0) "+\$delta" else "\$delta") }
+                            }
                         }
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                    TextButton(onClick = { openEditor(item) }) {
+                        Text("Editar")
                     }
                 }
             }
             HorizontalDivider()
         }
+    }
+
+    editingItem?.let { current ->
+        AlertDialog(
+            onDismissRequest = { editingItem = null },
+            title = { Text("Editar \${rubric.labelCatalogSingular.lowercase()}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = editName,
+                        onValueChange = { editName = it },
+                        label = { Text("Nombre") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = editPrice,
+                        onValueChange = { editPrice = it },
+                        label = { Text("Precio (S/)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = editNote,
+                        onValueChange = { editNote = it },
+                        label = { Text("\${rubric.labelNote} (opcional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = editBarcode,
+                        onValueChange = { editBarcode = it },
+                        label = { Text("Código de barras / QR (opcional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = editTrackStock, onCheckedChange = { editTrackStock = it })
+                            Text("Controlar stock", style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (editTrackStock) {
+                            OutlinedTextField(
+                                value = editStockText,
+                                onValueChange = { if (it.all(Char::isDigit)) editStockText = it },
+                                label = { Text("Stock") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier.weight(0.5f)
+                            )
+                        }
+                    }
+                    TextButton(
+                        onClick = {
+                            deleteConfirmItem = current
+                            editingItem = null
+                        },
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                    ) {
+                        Text("Eliminar \${rubric.labelCatalogSingular.lowercase()}")
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = editName.isNotBlank() && (editPrice.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0.0,
+                    onClick = {
+                        scope.launch {
+                            repository.saveCatalogProduct(
+                                storeId = activeStore.id,
+                                name = editName,
+                                barcode = editBarcode,
+                                referencePrice = editPrice.replace(',', '.').toDoubleOrNull() ?: current.referencePrice,
+                                note = editNote,
+                                trackStock = editTrackStock,
+                                stock = editStockText.toIntOrNull() ?: 0,
+                                itemId = current.id
+                            ).onSuccess {
+                                feedback = "Actualizado: \$editName"
+                                editingItem = null
+                            }.onFailure { feedback = it.message }
+                        }
+                    }
+                ) { Text("Guardar cambios") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingItem = null }) { Text("Cancelar") }
+            }
+        )
+    }
+
+    deleteConfirmItem?.let { victim ->
+        AlertDialog(
+            onDismissRequest = { deleteConfirmItem = null },
+            title = { Text("Eliminar \${victim.name}") },
+            text = { Text("Se quitará de la lista guardada. Tus ventas pasadas no se borrarán.") },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    onClick = {
+                        scope.launch {
+                            repository.deleteCatalogProduct(activeStore.id, victim.id)
+                            feedback = "Eliminado: \${victim.name}"
+                            deleteConfirmItem = null
+                        }
+                    }
+                ) { Text("Eliminar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteConfirmItem = null }) { Text("Cancelar") }
+            }
+        )
     }
 }
 `,

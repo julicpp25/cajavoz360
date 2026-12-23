@@ -1,5 +1,9 @@
 package pe.vozcaja.pos.ui.auth
 
+import android.accounts.AccountManager
+import android.app.Activity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,11 +20,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -35,21 +42,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.launch
 import pe.vozcaja.pos.core.rubric.RubricCatalog
 import pe.vozcaja.pos.data.model.Store
-import pe.vozcaja.pos.data.repository.GoogleAccountPicker
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -58,11 +61,7 @@ fun OwnerAuthScreen(
     onBack: () -> Unit,
     onSuccess: (Store) -> Unit
 ) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val picker = remember(context) { GoogleAccountPicker(context) }
     val state by viewModel.uiState.collectAsState()
-    val isPlaceholder = remember { viewModel.isPlaceholderFirebase() }
 
     var mode by remember { mutableIntStateOf(0) } // 0 = Registrar, 1 = Ya tengo cuenta
     var email by remember { mutableStateOf(viewModel.getLastOwnerEmail()) }
@@ -74,6 +73,19 @@ fun OwnerAuthScreen(
     var selectedSubCategory by remember { mutableStateOf(RubricCatalog.all.first().subCategories.first()) }
     var categoryMenuOpen by remember { mutableStateOf(false) }
     var subCategoryMenuOpen by remember { mutableStateOf(false) }
+
+    // Selector nativo del sistema Android: lista las cuentas Google del celular sin requerir Firebase ni internet
+    val accountChooserLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val chosenEmail = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
+            if (!chosenEmail.isNullOrBlank()) {
+                email = chosenEmail
+                viewModel.onGooglePickerError("Correo seleccionado: $chosenEmail")
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.refreshTrialConfig()
@@ -114,26 +126,27 @@ fun OwnerAuthScreen(
             modifier = Modifier.fillMaxWidth()
         )
 
-        // Solo mostramos el selector de Google cuando hay Firebase real configurado
-        if (!isPlaceholder) {
-            OutlinedButton(
-                onClick = {
-                    scope.launch {
-                        picker.pickAccount()
-                            .onSuccess { acc -> viewModel.onGoogleAccountPicked(acc.idToken, acc.email) }
-                            .onFailure { err -> viewModel.onGooglePickerError(err.message ?: "Ingresa tu correo arriba.") }
+        OutlinedButton(
+            onClick = {
+                val intent = AccountManager.newChooseAccountIntent(
+                    null,
+                    null,
+                    arrayOf("com.google"),
+                    null,
+                    null,
+                    null,
+                    null
+                )
+                runCatching { accountChooserLauncher.launch(intent) }
+                    .onFailure {
+                        viewModel.onGooglePickerError("No se pudo abrir el selector del celular. Escribe tu correo arriba.")
                     }
-                },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Elegir cuenta Google del celular (opcional)")
-            }
-        } else {
-            Text(
-                text = "Modo prueba: escribe tu correo directo arriba (el selector Google se activa al conectar Firebase real).",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(Icons.Default.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.size(8.dp))
+            Text("Elegir correo del celular")
         }
 
         if (mode == 0) {

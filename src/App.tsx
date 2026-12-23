@@ -531,6 +531,7 @@ export default function App() {
 
   const handleAssignBarcode = useCallback(
     (payload: {
+      itemId?: string;
       normalizedKey: string;
       itemName: string;
       barcode: string;
@@ -542,16 +543,27 @@ export default function App() {
     }) => {
       if (!activeStore) return;
       const now = new Date().toISOString();
+      const nextNormalizedKey = payload.itemName
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .trim();
       setCatalog((prev) => {
-        const exists = prev.find(
-          (c) => c.storeId === activeStore.id && c.normalizedKey === payload.normalizedKey
-        );
+        const exists = payload.itemId
+          ? prev.find((c) => c.id === payload.itemId)
+          : prev.find(
+              (c) =>
+                c.storeId === activeStore.id &&
+                (c.normalizedKey === payload.normalizedKey ||
+                  c.normalizedKey === nextNormalizedKey)
+            );
         if (exists) {
           return prev.map((c) =>
             c.id === exists.id
               ? {
                   ...c,
                   name: payload.itemName,
+                  normalizedKey: nextNormalizedKey || c.normalizedKey,
                   barcode: payload.barcode,
                   referencePrice: payload.referencePrice,
                   note: payload.note,
@@ -568,7 +580,7 @@ export default function App() {
             id: `cat_${Date.now()}`,
             storeId: activeStore.id,
             name: payload.itemName,
-            normalizedKey: payload.normalizedKey,
+            normalizedKey: nextNormalizedKey || payload.normalizedKey,
             barcode: payload.barcode,
             referencePrice: payload.referencePrice,
             note: payload.note,
@@ -598,6 +610,14 @@ export default function App() {
       notify(`Guardado en catálogo: ${payload.itemName}.`);
     },
     [activeStore, notify]
+  );
+
+  const handleDeleteCatalogItem = useCallback(
+    (itemId: string) => {
+      setCatalog((prev) => prev.filter((c) => c.id !== itemId));
+      notify('Producto eliminado del catálogo.');
+    },
+    [notify]
   );
 
   const handleAdjustStock = useCallback(
@@ -897,6 +917,7 @@ export default function App() {
                   onCloseShift={handleCloseShift}
                   onVerifyOwnerPin={handleVerifyOwnerPin}
                   onAssignBarcode={handleAssignBarcode}
+                  onDeleteCatalogItem={handleDeleteCatalogItem}
                   onAdjustStock={handleAdjustStock}
                   onUpdateStore={handleUpdateStore}
                   onAddEmployee={handleAddEmployee}

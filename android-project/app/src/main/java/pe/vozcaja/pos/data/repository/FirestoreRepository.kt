@@ -424,7 +424,8 @@ class FirestoreRepository(
         referencePrice: Double,
         note: String?,
         trackStock: Boolean,
-        stock: Int
+        stock: Int,
+        itemId: String? = null
     ): Result<Unit> = runCatching {
         val normalizedKey = Normalizer.normalize(name.trim().lowercase(Locale("es", "PE")), Normalizer.Form.NFD)
             .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
@@ -438,11 +439,13 @@ class FirestoreRepository(
                 referencePrice = referencePrice,
                 note = note?.trim()?.ifBlank { null },
                 trackStock = trackStock,
-                stock = stock.coerceAtLeast(0)
+                stock = stock.coerceAtLeast(0),
+                itemId = itemId
             )
             return@runCatching
         }
-        storesRef.document(storeId).collection("catalog").document(normalizedKey)
+        val docId = itemId?.takeIf { it.isNotBlank() } ?: normalizedKey
+        storesRef.document(storeId).collection("catalog").document(docId)
             .set(
                 mapOf(
                     "name" to name.trim(),
@@ -457,6 +460,14 @@ class FirestoreRepository(
                 ),
                 com.google.firebase.firestore.SetOptions.merge()
             ).await()
+    }
+
+    suspend fun deleteCatalogProduct(storeId: String, itemId: String): Result<Unit> = runCatching {
+        if (isUsingPlaceholderFirebase()) {
+            LocalDemoMemory.deleteProduct(storeId, itemId)
+            return@runCatching
+        }
+        storesRef.document(storeId).collection("catalog").document(itemId).delete().await()
     }
 
     suspend fun adjustProductStock(storeId: String, itemId: String, delta: Int): Result<Unit> = runCatching {
@@ -818,16 +829,22 @@ object LocalDemoMemory {
         referencePrice: Double,
         note: String?,
         trackStock: Boolean,
-        stock: Int
+        stock: Int,
+        itemId: String? = null
     ) {
         val cFlow = catalogByStore.getOrPut(storeId) { kotlinx.coroutines.flow.MutableStateFlow(emptyList()) }
         val now = Timestamp.now()
-        val existing = cFlow.value.firstOrNull { it.normalizedKey == normalizedKey }
+        val existing = if (!itemId.isNullOrBlank()) {
+            cFlow.value.firstOrNull { it.id == itemId }
+        } else {
+            cFlow.value.firstOrNull { it.normalizedKey == normalizedKey }
+        }
         cFlow.value = if (existing != null) {
             cFlow.value.map {
                 if (it.id == existing.id) {
                     it.copy(
                         name = name,
+                        normalizedKey = normalizedKey,
                         barcode = barcode,
                         referencePrice = referencePrice,
                         note = note,
@@ -857,6 +874,12 @@ object LocalDemoMemory {
                 )
             ) + cFlow.value
         }
+        persistToPrefs()
+    }
+
+    fun deleteProduct(storeId: String, itemId: String) {
+        val cFlow = catalogByStore.getOrPut(storeId) { kotlinx.coroutines.flow.MutableStateFlow(emptyList()) }
+        cFlow.value = cFlow.value.filterNot { it.id == itemId }
         persistToPrefs()
     }
 
