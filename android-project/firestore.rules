@@ -1,0 +1,211 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ------------------------------------------------------------------
+    // Primitivas de identidad y validación
+    // ------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isSuperAdmin() {
+      return isSignedIn() && (
+        (
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+          && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == "superadmin"
+        )
+        || (
+          request.auth.token.email == "juliocporrasp1985@gmail.com"
+          && request.auth.token.email_verified == true
+        )
+      );
+    }
+
+    function isStoreOwner(storeId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/stores/$(storeId))
+        && get(/databases/$(database)/documents/stores/$(storeId)).data.ownerUid == request.auth.uid;
+    }
+
+    function storeHasActiveLicense(storeId) {
+      let s = get(/databases/$(database)/documents/stores/$(storeId)).data;
+      return s.licenseStatus == "active" && s.isAdminBlocked == false;
+    }
+
+    // Formato obligatorio: pbkdf2$<iteraciones>$<saltHex16B>$<hashHex32B>
+    function isValidPinHash(value) {
+      return value is string
+        && value.matches('^pbkdf2\\$[0-9]{5,7}\\$[0-9a-f]{32}\\$[0-9a-f]{64}$');
+    }
+
+    // Garantiza que nunca se persista un PIN en texto plano
+    function hasNoPlaintextPin(data) {
+      return !('pin' in data.keys())
+        && !('rawPin' in data.keys())
+        && !('password' in data.keys())
+        && !('plainPin' in data.keys());
+    }
+
+    function isValidLicenseStatus(status) {
+      return status in ["active", "suspended", "expired"];
+    }
+
+    function isValidLicensePlan(plan) {
+      return plan in ["free_trial", "free"];
+    }
+
+    // ------------------------------------------------------------------
+    // Colección de administradores: solo lectura propia, gestión consola/admin
+    // ------------------------------------------------------------------
+    match /admins/{uid} {
+      allow get: if isSignedIn() && request.auth.uid == uid;
+      allow list, create, update, delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Límite global de tiendas de prueba (trialCap = 100)
+    // ------------------------------------------------------------------
+    match /config/trial {
+      allow get: if isSignedIn();
+      allow update: if isSuperAdmin()
+        || (
+          // Incremento atómico exactamente +1 durante el alta de tienda free_trial
+          isSignedIn()
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['registeredTrialCount', 'updatedAt'])
+          && request.resource.data.registeredTrialCount == resource.data.registeredTrialCount + 1
+          && request.resource.data.registeredTrialCount <= resource.data.trialCap
+        );
+      allow create, delete: if isSuperAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // Índice único de código de tienda (evita códigos duplicados)
+    // storeCodes/{code} -> { storeId, active }
+    // ------------------------------------------------------------------
+    match /storeCodes/{code} {
+      // Permite resolver el codigoTienda antes de vincular turno de colaborador
+      allow get: if true;
+      allow list: if isSuperAdmin();
+      allow create: if isSignedIn()
+        && request.resource.data.keys().hasAll(['storeId', 'active'])
+        && request.resource.data.storeId is string
+        && code.matches('^[A-Z]{3}-[A-Z0-9]{4}$');
+      allow update, delete: if isSuperAdmin()
+        || isStoreOwner(resource.data.storeId);
+    }
+
+    // ------------------------------------------------------------------
+    // Tiendas: stores/{storeId}
+    // ------------------------------------------------------------------
+    match /stores/{storeId} {
+      // El dueño ve su tienda; el superadmin lista y gestiona todas.
+      // Nota: para login de colaborador por codigoTienda, resuelve storeId vía storeCodes/{code}.
+      allow get: if isSuperAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+      allow list: if isSuperAdmin()
+        || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+
+      allow create: if isSignedIn()
+        && hasNoPlaintextPin(request.resource.data)
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.ownerEmail == request.auth.token.email
+        && request.resource.data.code is string
+        && request.resource.data.code.matches('^[A-Z]{3}-[A-Z0-9]{4}$')
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 2
+        && request.resource.data.name.size() <= 80
+        && request.resource.data.whatsapp is string
+        && isValidPinHash(request.resource.data.pinHash)
+        && request.resource.data.licenseStatus == "active"
+        && request.resource.data.licensePlan == "free_trial"
+        && request.resource.data.isAdminBlocked == false
+        // Verifica atomicidad contra config/trial (máximo 100 tiendas free_trial)
+        && getAfter(/databases/$(database)/documents/config/trial).data.registeredTrialCount
+           <= get(/databases/$(database)/documents/config/trial).data.trialCap
+        && getAfter(/databases/$(database)/documents/config/trial).data.registeredTrialCount
+           == get(/databases/$(database)/documents/config/trial).data.registeredTrialCount + 1;
+
+      allow update: if isSuperAdmin()
+        || (
+          isSignedIn()
+          && resource.data.ownerUid == request.auth.uid
+          && hasNoPlaintextPin(request.resource.data)
+          // El dueño NO puede alterar campos de licencia ni bloqueo administrativo
+          && !request.resource.data.diff(resource.data).affectedKeys()
+                .hasAny(['licenseStatus', 'licensePlan', 'isAdminBlocked', 'ownerUid', 'ownerEmail', 'code'])
+          && isValidPinHash(request.resource.data.pinHash)
+        );
+
+      allow delete: if isSuperAdmin();
+
+      // ----------------------------------------------------------------
+      // Colaboradores: stores/{storeId}/employees/{empId}
+      // ----------------------------------------------------------------
+      match /employees/{empId} {
+        allow read: if isSuperAdmin() || isStoreOwner(storeId);
+        allow create: if (isSuperAdmin() || isStoreOwner(storeId))
+          && hasNoPlaintextPin(request.resource.data)
+          && request.resource.data.name is string
+          && request.resource.data.name.size() >= 2
+          && isValidPinHash(request.resource.data.pinHash)
+          && request.resource.data.active is bool;
+        allow update: if (isSuperAdmin() || isStoreOwner(storeId))
+          && hasNoPlaintextPin(request.resource.data)
+          && isValidPinHash(request.resource.data.pinHash);
+        allow delete: if isSuperAdmin() || isStoreOwner(storeId);
+      }
+
+      // ----------------------------------------------------------------
+      // Turnos: stores/{storeId}/shifts/{shiftId}
+      // ----------------------------------------------------------------
+      match /shifts/{shiftId} {
+        allow read: if isSuperAdmin() || isStoreOwner(storeId);
+        allow create: if (isSuperAdmin() || isStoreOwner(storeId))
+          && storeHasActiveLicense(storeId)
+          && request.resource.data.employeeId is string
+          && request.resource.data.employeeName is string
+          && request.resource.data.totalSales == 0
+          && request.resource.data.sentWhatsapp == false;
+        allow update: if (isSuperAdmin() || isStoreOwner(storeId))
+          && storeHasActiveLicense(storeId);
+        allow delete: if isSuperAdmin();
+      }
+
+      // ----------------------------------------------------------------
+      // Ventas por voz: stores/{storeId}/sales/{saleId}
+      // ----------------------------------------------------------------
+      match /sales/{saleId} {
+        allow read: if isSuperAdmin() || isStoreOwner(storeId);
+        // Bloquea registro de ventas si la licencia está suspended, expired o bloqueada
+        allow create: if (isSuperAdmin() || isStoreOwner(storeId))
+          && storeHasActiveLicense(storeId)
+          && request.resource.data.amount is number
+          && request.resource.data.amount > 0
+          && request.resource.data.amount < 100000
+          && request.resource.data.rawVoiceText is string
+          && request.resource.data.itemName is string
+          && request.resource.data.shiftId is string;
+        // Permite asignar código de barras/QR en Fase 2
+        allow update: if (isSuperAdmin() || isStoreOwner(storeId))
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['barcode', 'itemName']);
+        allow delete: if isSuperAdmin();
+      }
+
+      // ----------------------------------------------------------------
+      // Catálogo estructurado (Fase 2: orden asíncrono)
+      // ----------------------------------------------------------------
+      match /catalog/{itemId} {
+        allow read: if isSuperAdmin() || isStoreOwner(storeId);
+        allow create, update: if isSuperAdmin() || isStoreOwner(storeId);
+        allow delete: if isSuperAdmin() || isStoreOwner(storeId);
+      }
+    }
+
+    // Denegación por defecto
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

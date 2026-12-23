@@ -1,0 +1,6 @@
+{
+  "name": "VozCaja POS Studio",
+  "description": "Arquitectura completa, simulador interactivo y proyecto Android Kotlin/Compose + Firebase Firestore listo para GitHub Actions.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
