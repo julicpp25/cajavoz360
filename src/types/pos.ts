@@ -67,6 +67,7 @@ export interface CatalogItemDoc {
   trackStock?: boolean;
   stock?: number;
   lowStockThreshold?: number;
+  photoUrl?: string;
   salesCount: number;
   totalRevenue: number;
   updatedAt: string;

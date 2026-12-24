@@ -85,6 +85,7 @@ data class CatalogItem(
     val trackStock: Boolean = false,
     val stock: Int = 0,
     val lowStockThreshold: Int = 3,
+    val photoBase64: String? = null,
     val salesCount: Int = 0,
     val totalRevenue: Double = 0.0,
     val updatedAt: Timestamp? = null

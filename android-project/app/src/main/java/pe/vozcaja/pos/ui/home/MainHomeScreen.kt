@@ -96,6 +96,7 @@ fun MainHomeScreen(
                     )
                     1 -> CatalogCleanupScreen(
                         store = store,
+                        isOwner = isOwner,
                         onBack = { selectedTab = 0 }
                     )
                     2 -> HistoryScreen(

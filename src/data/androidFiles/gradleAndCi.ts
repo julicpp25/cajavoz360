@@ -371,8 +371,30 @@ dependencies {
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="\${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 </manifest>
+`,
+  },
+  {
+    path: 'app/src/main/res/xml/file_paths.xml',
+    name: 'file_paths.xml',
+    language: 'xml',
+    category: 'gradle',
+    summary: 'Rutas seguras para compartir reportes Excel (CSV) y PDF vía FileProvider.',
+    content: `<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="reports" path="reports/" />
+</paths>
 `,
   },
   {

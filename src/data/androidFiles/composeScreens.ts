@@ -939,6 +939,7 @@ fun MainHomeScreen(
                     )
                     1 -> CatalogCleanupScreen(
                         store = store,
+                        isOwner = isOwner,
                         onBack = { selectedTab = 0 }
                     )
                     2 -> HistoryScreen(
@@ -1425,6 +1426,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import pe.vozcaja.pos.core.export.ReportExportHelper
 import pe.vozcaja.pos.core.rubric.RubricCatalog
 import pe.vozcaja.pos.core.voice.VoiceSaleParser
 import pe.vozcaja.pos.core.whatsapp.WhatsappShareHelper
@@ -1827,6 +1832,9 @@ fun ShiftPosScreen(
             text = {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(savedCatalog, key = { it.id }) { item ->
+                        val thumb = remember(item.photoBase64) {
+                            ReportExportHelper.decodeBase64Bitmap(item.photoBase64)?.asImageBitmap()
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1840,8 +1848,20 @@ fun ShiftPosScreen(
                                     quickPickOpen = false
                                 }
                                 .padding(vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
+                            if (thumb != null) {
+                                Image(
+                                    bitmap = thumb,
+                                    contentDescription = item.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                )
+                                Spacer(modifier = Modifier.size(10.dp))
+                            }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(item.name, fontWeight = FontWeight.Medium)
                                 Text(
@@ -1860,7 +1880,7 @@ fun ShiftPosScreen(
                 TextButton(onClick = {
                     quickPickOpen = false
                     onOpenCatalog()
-                }) { Text("Administrar") }
+                }) { Text(if (isOwner) "Administrar" else "Ver lista") }
             },
             dismissButton = {
                 TextButton(onClick = { quickPickOpen = false }) { Text("Cerrar") }
@@ -1914,19 +1934,28 @@ fun ShiftPosScreen(
     name: 'CatalogCleanupScreen.kt',
     language: 'kotlin',
     category: 'ui',
-    summary: 'Productos/Servicios progresivos: ordena ventas dictadas por voz, asigna código/nota y controla stock opcional (+1/+5/+12).',
+    summary: 'Productos/Servicios progresivos con fotos opcionales, solo lectura para colaborador y edición completa para dueño.',
     content: `package pe.vozcaja.pos.ui.catalog
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -1947,10 +1976,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import pe.vozcaja.pos.core.export.ReportExportHelper
 import pe.vozcaja.pos.core.rubric.RubricCatalog
 import pe.vozcaja.pos.data.model.CatalogItem
 import pe.vozcaja.pos.data.model.Store
@@ -1961,10 +1996,12 @@ import java.util.Locale
 @Composable
 fun CatalogCleanupScreen(
     store: Store?,
+    isOwner: Boolean = true,
     repository: FirestoreRepository = remember { FirestoreRepository() },
     onBack: () -> Unit
 ) {
     val activeStore = store ?: return
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val rubric = remember(activeStore.rubricId, activeStore.category) {
         RubricCatalog.resolveForStore(activeStore.rubricId, activeStore.category)
@@ -1974,6 +2011,17 @@ fun CatalogCleanupScreen(
         .collectAsState(initial = emptyList())
     val sales by remember(activeStore.id) { repository.observeStoreSales(activeStore.id) }
         .collectAsState(initial = emptyList())
+
+    var searchQuery by remember { mutableStateOf("") }
+    val filteredCatalog = remember(catalog, searchQuery) {
+        val q = searchQuery.trim().lowercase(Locale("es", "PE"))
+        if (q.isBlank()) catalog
+        else catalog.filter {
+            it.name.lowercase(Locale("es", "PE")).contains(q) ||
+                it.barcode.lowercase(Locale.US).contains(q) ||
+                it.note.orEmpty().lowercase(Locale("es", "PE")).contains(q)
+        }
+    }
 
     val savedKeys = remember(catalog) { catalog.map { it.normalizedKey }.toSet() }
     val pendingFromVoice = remember(sales, savedKeys) {
@@ -1986,24 +2034,45 @@ fun CatalogCleanupScreen(
             .map { (key, list) -> Triple(key, list.first().itemName, list.map { it.amount }.average()) }
     }
 
-    // Formulario para crear o completar desde dictados por voz
+    // Formulario para crear o completar desde dictados por voz (solo dueño)
     var itemName by remember { mutableStateOf("") }
     var barcode by remember { mutableStateOf("") }
     var refPrice by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
+    var photoBase64 by remember { mutableStateOf("") }
     var trackStock by remember { mutableStateOf(rubric.defaultTrackStock) }
     var stockText by remember { mutableStateOf("5") }
     var feedback by remember { mutableStateOf<String?>(null) }
 
-    // Diálogo de edición completa (precio, stock, nombre, nota, código o eliminar)
+    val createPhotoLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            val encoded = ReportExportHelper.uriToCompressedBase64(context, uri)
+            if (encoded != null) photoBase64 = encoded
+            else feedback = "No se pudo leer la imagen seleccionada."
+        }
+    }
+
+    // Diálogo de edición completa (solo dueño)
     var editingItem by remember { mutableStateOf<CatalogItem?>(null) }
     var editName by remember { mutableStateOf("") }
     var editPrice by remember { mutableStateOf("") }
     var editNote by remember { mutableStateOf("") }
     var editBarcode by remember { mutableStateOf("") }
+    var editPhotoBase64 by remember { mutableStateOf("") }
     var editTrackStock by remember { mutableStateOf(false) }
     var editStockText by remember { mutableStateOf("0") }
     var deleteConfirmItem by remember { mutableStateOf<CatalogItem?>(null) }
+
+    val editPhotoLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            val encoded = ReportExportHelper.uriToCompressedBase64(context, uri)
+            if (encoded != null) editPhotoBase64 = encoded
+        }
+    }
 
     fun openEditor(item: CatalogItem) {
         editingItem = item
@@ -2011,6 +2080,7 @@ fun CatalogCleanupScreen(
         editPrice = String.format(Locale.US, "%.2f", item.referencePrice).removeSuffix(".00")
         editNote = item.note.orEmpty()
         editBarcode = item.barcode
+        editPhotoBase64 = item.photoBase64.orEmpty()
         editTrackStock = item.trackStock
         editStockText = item.stock.toString()
     }
@@ -2025,113 +2095,173 @@ fun CatalogCleanupScreen(
                 TextButton(onClick = onBack) { Text("Caja") }
             }
             Text(
-                text = "Ordena los más vendidos por voz poco a poco. El stock es opcional.",
+                text = if (isOwner) "Ordena los más vendidos poco a poco. Foto y stock son opcionales."
+                else "Solo lectura · pide al dueño editar precios, fotos o stock.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                label = { Text("Buscar \${rubric.labelCatalogSingular.lowercase()}...") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+            )
         }
 
-        item {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Guardar \${rubric.labelCatalogSingular.lowercase()}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = itemName,
-                            onValueChange = { itemName = it },
-                            label = { Text("Nombre") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1.4f)
-                        )
-                        OutlinedTextField(
-                            value = refPrice,
-                            onValueChange = { refPrice = it },
-                            label = { Text("S/") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            singleLine = true,
-                            modifier = Modifier.weight(0.8f)
-                        )
-                    }
-                    OutlinedTextField(
-                        value = note,
-                        onValueChange = { note = it },
-                        label = { Text("\${rubric.labelNote} (opcional)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = barcode,
-                        onValueChange = { barcode = it },
-                        label = { Text("Código de barras / QR (opcional)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = trackStock, onCheckedChange = { trackStock = it })
-                            Text("Controlar stock", style = MaterialTheme.typography.bodySmall)
+        if (isOwner) {
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Guardar \${rubric.labelCatalogSingular.lowercase()}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            val preview = remember(photoBase64) {
+                                ReportExportHelper.decodeBase64Bitmap(photoBase64)?.asImageBitmap()
+                            }
+                            if (preview != null) {
+                                Image(
+                                    bitmap = preview,
+                                    contentDescription = "Foto",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp))
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color(0xFFE5E7EB)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text("Foto", style = MaterialTheme.typography.bodySmall, color = Color.DarkGray)
+                                }
+                            }
+                            OutlinedButton(onClick = { createPhotoLauncher.launch("image/*") }) {
+                                Text(if (photoBase64.isBlank()) "Subir foto" else "Cambiar")
+                            }
+                            if (photoBase64.isNotBlank()) {
+                                TextButton(onClick = { photoBase64 = "" }) {
+                                    Text("Quitar", color = MaterialTheme.colorScheme.error)
+                                }
+                            }
                         }
-                        if (trackStock) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(
-                                value = stockText,
-                                onValueChange = { if (it.all(Char::isDigit)) stockText = it },
-                                label = { Text("Stock") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                value = itemName,
+                                onValueChange = { itemName = it },
+                                label = { Text("Nombre") },
                                 singleLine = true,
-                                modifier = Modifier.weight(0.45f)
+                                modifier = Modifier.weight(1.4f)
+                            )
+                            OutlinedTextField(
+                                value = refPrice,
+                                onValueChange = { refPrice = it },
+                                label = { Text("S/") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                singleLine = true,
+                                modifier = Modifier.weight(0.8f)
                             )
                         }
-                    }
-                    Button(
-                        enabled = itemName.isNotBlank() && (refPrice.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0.0,
-                        onClick = {
-                            scope.launch {
-                                repository.saveCatalogProduct(
-                                    storeId = activeStore.id,
-                                    name = itemName,
-                                    barcode = barcode,
-                                    referencePrice = refPrice.replace(',', '.').toDoubleOrNull() ?: 0.0,
-                                    note = note,
-                                    trackStock = trackStock,
-                                    stock = stockText.toIntOrNull() ?: 0
-                                ).onSuccess {
-                                    feedback = "Guardado: \$itemName"
-                                    itemName = ""; barcode = ""; refPrice = ""; note = ""
-                                }.onFailure { feedback = it.message }
+                        OutlinedTextField(
+                            value = note,
+                            onValueChange = { note = it },
+                            label = { Text("\${rubric.labelNote} (opcional)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = barcode,
+                            onValueChange = { barcode = it },
+                            label = { Text("Código de barras / QR (opcional)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = trackStock, onCheckedChange = { trackStock = it })
+                                Text("Controlar stock", style = MaterialTheme.typography.bodySmall)
                             }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("Guardar") }
-                    feedback?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
-                }
-            }
-        }
-
-        if (pendingFromVoice.isNotEmpty()) {
-            item {
-                Text("Por ordenar (dictados por voz)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-            }
-            items(pendingFromVoice, key = { it.first }) { (_, name, avg) ->
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(name, fontWeight = FontWeight.Medium)
-                        Text(String.format(Locale("es", "PE"), "Prom. S/ %.2f", avg), style = MaterialTheme.typography.bodySmall)
+                            if (trackStock) {
+                                OutlinedTextField(
+                                    value = stockText,
+                                    onValueChange = { if (it.all(Char::isDigit)) stockText = it },
+                                    label = { Text("Stock") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(0.45f)
+                                )
+                            }
+                        }
+                        Button(
+                            enabled = itemName.isNotBlank() && (refPrice.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0.0,
+                            onClick = {
+                                scope.launch {
+                                    repository.saveCatalogProduct(
+                                        storeId = activeStore.id,
+                                        name = itemName,
+                                        barcode = barcode,
+                                        referencePrice = refPrice.replace(',', '.').toDoubleOrNull() ?: 0.0,
+                                        note = note,
+                                        trackStock = trackStock,
+                                        stock = stockText.toIntOrNull() ?: 0,
+                                        photoBase64 = photoBase64
+                                    ).onSuccess {
+                                        feedback = "Guardado: \$itemName"
+                                        itemName = ""; barcode = ""; refPrice = ""; note = ""; photoBase64 = ""
+                                    }.onFailure { feedback = it.message }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Guardar") }
+                        feedback?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
                     }
-                    TextButton(onClick = {
-                        itemName = name
-                        refPrice = String.format(Locale.US, "%.2f", avg).removeSuffix(".00")
-                    }) { Text("Completar") }
                 }
-                HorizontalDivider()
+            }
+
+            if (pendingFromVoice.isNotEmpty()) {
+                item {
+                    Text("Por ordenar (dictados por voz)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                }
+                items(pendingFromVoice, key = { it.first }) { (_, name, avg) ->
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(name, fontWeight = FontWeight.Medium)
+                            Text(String.format(Locale("es", "PE"), "Prom. S/ %.2f", avg), style = MaterialTheme.typography.bodySmall)
+                        }
+                        TextButton(onClick = {
+                            itemName = name
+                            refPrice = String.format(Locale.US, "%.2f", avg).removeSuffix(".00")
+                        }) { Text("Completar") }
+                    }
+                    HorizontalDivider()
+                }
             }
         }
 
         item {
-            Text("Guardados (\${catalog.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Text("Guardados (\${filteredCatalog.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         }
-        items(catalog, key = { it.id }) { item ->
+        items(filteredCatalog, key = { it.id }) { item ->
+            val thumb = remember(item.photoBase64) {
+                ReportExportHelper.decodeBase64Bitmap(item.photoBase64)?.asImageBitmap()
+            }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (thumb != null) {
+                        Image(
+                            bitmap = thumb,
+                            contentDescription = item.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                        )
+                        Spacer(modifier = Modifier.size(10.dp))
+                    }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(item.name, fontWeight = FontWeight.Medium)
                         Text(
@@ -2147,24 +2277,26 @@ fun CatalogCleanupScreen(
                         color = if (item.trackStock && item.stock <= item.lowStockThreshold) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
                     )
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (item.trackStock) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            listOf(-1, 1, 5, 12).forEach { delta ->
-                                OutlinedButton(onClick = {
-                                    scope.launch { repository.adjustProductStock(activeStore.id, item.id, delta) }
-                                }) { Text(if (delta > 0) "+\$delta" else "\$delta") }
+                if (isOwner) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (item.trackStock) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                listOf(-1, 1, 5, 12).forEach { delta ->
+                                    OutlinedButton(onClick = {
+                                        scope.launch { repository.adjustProductStock(activeStore.id, item.id, delta) }
+                                    }) { Text(if (delta > 0) "+\$delta" else "\$delta") }
+                                }
                             }
+                        } else {
+                            Spacer(modifier = Modifier.weight(1f))
                         }
-                    } else {
-                        Spacer(modifier = Modifier.weight(1f))
-                    }
-                    TextButton(onClick = { openEditor(item) }) {
-                        Text("Editar")
+                        TextButton(onClick = { openEditor(item) }) {
+                            Text("Editar")
+                        }
                     }
                 }
             }
@@ -2172,121 +2304,148 @@ fun CatalogCleanupScreen(
         }
     }
 
-    editingItem?.let { current ->
-        AlertDialog(
-            onDismissRequest = { editingItem = null },
-            title = { Text("Editar \${rubric.labelCatalogSingular.lowercase()}") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = editName,
-                        onValueChange = { editName = it },
-                        label = { Text("Nombre") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = editPrice,
-                        onValueChange = { editPrice = it },
-                        label = { Text("Precio (S/)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = editNote,
-                        onValueChange = { editNote = it },
-                        label = { Text("\${rubric.labelNote} (opcional)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = editBarcode,
-                        onValueChange = { editBarcode = it },
-                        label = { Text("Código de barras / QR (opcional)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
+    if (isOwner) {
+        editingItem?.let { current ->
+            AlertDialog(
+                onDismissRequest = { editingItem = null },
+                title = { Text("Editar \${rubric.labelCatalogSingular.lowercase()}") },
+                text = {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = editTrackStock, onCheckedChange = { editTrackStock = it })
-                            Text("Controlar stock", style = MaterialTheme.typography.bodySmall)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            val editPreview = remember(editPhotoBase64) {
+                                ReportExportHelper.decodeBase64Bitmap(editPhotoBase64)?.asImageBitmap()
+                            }
+                            if (editPreview != null) {
+                                Image(
+                                    bitmap = editPreview,
+                                    contentDescription = "Foto",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp))
+                                )
+                            }
+                            OutlinedButton(onClick = { editPhotoLauncher.launch("image/*") }) {
+                                Text(if (editPhotoBase64.isBlank()) "Subir foto" else "Cambiar foto")
+                            }
+                            if (editPhotoBase64.isNotBlank()) {
+                                TextButton(onClick = { editPhotoBase64 = "" }) {
+                                    Text("Quitar", color = MaterialTheme.colorScheme.error)
+                                }
+                            }
                         }
-                        if (editTrackStock) {
-                            OutlinedTextField(
-                                value = editStockText,
-                                onValueChange = { if (it.all(Char::isDigit)) editStockText = it },
-                                label = { Text("Stock") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                singleLine = true,
-                                modifier = Modifier.weight(0.5f)
-                            )
+                        OutlinedTextField(
+                            value = editName,
+                            onValueChange = { editName = it },
+                            label = { Text("Nombre") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = editPrice,
+                            onValueChange = { editPrice = it },
+                            label = { Text("Precio (S/)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = editNote,
+                            onValueChange = { editNote = it },
+                            label = { Text("\${rubric.labelNote} (opcional)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = editBarcode,
+                            onValueChange = { editBarcode = it },
+                            label = { Text("Código de barras / QR (opcional)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = editTrackStock, onCheckedChange = { editTrackStock = it })
+                                Text("Controlar stock", style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (editTrackStock) {
+                                OutlinedTextField(
+                                    value = editStockText,
+                                    onValueChange = { if (it.all(Char::isDigit)) editStockText = it },
+                                    label = { Text("Stock") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(0.5f)
+                                )
+                            }
                         }
-                    }
-                    TextButton(
-                        onClick = {
-                            deleteConfirmItem = current
-                            editingItem = null
-                        },
-                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                    ) {
-                        Text("Eliminar \${rubric.labelCatalogSingular.lowercase()}")
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    enabled = editName.isNotBlank() && (editPrice.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0.0,
-                    onClick = {
-                        scope.launch {
-                            repository.saveCatalogProduct(
-                                storeId = activeStore.id,
-                                name = editName,
-                                barcode = editBarcode,
-                                referencePrice = editPrice.replace(',', '.').toDoubleOrNull() ?: current.referencePrice,
-                                note = editNote,
-                                trackStock = editTrackStock,
-                                stock = editStockText.toIntOrNull() ?: 0,
-                                itemId = current.id
-                            ).onSuccess {
-                                feedback = "Actualizado: \$editName"
+                        TextButton(
+                            onClick = {
+                                deleteConfirmItem = current
                                 editingItem = null
-                            }.onFailure { feedback = it.message }
+                            },
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                        ) {
+                            Text("Eliminar \${rubric.labelCatalogSingular.lowercase()}")
                         }
                     }
-                ) { Text("Guardar cambios") }
-            },
-            dismissButton = {
-                TextButton(onClick = { editingItem = null }) { Text("Cancelar") }
-            }
-        )
-    }
+                },
+                confirmButton = {
+                    Button(
+                        enabled = editName.isNotBlank() && (editPrice.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0.0,
+                        onClick = {
+                            scope.launch {
+                                repository.saveCatalogProduct(
+                                    storeId = activeStore.id,
+                                    name = editName,
+                                    barcode = editBarcode,
+                                    referencePrice = editPrice.replace(',', '.').toDoubleOrNull() ?: current.referencePrice,
+                                    note = editNote,
+                                    trackStock = editTrackStock,
+                                    stock = editStockText.toIntOrNull() ?: 0,
+                                    itemId = current.id,
+                                    photoBase64 = editPhotoBase64
+                                ).onSuccess {
+                                    feedback = "Actualizado: \$editName"
+                                    editingItem = null
+                                }.onFailure { feedback = it.message }
+                            }
+                        }
+                    ) { Text("Guardar cambios") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { editingItem = null }) { Text("Cancelar") }
+                }
+            )
+        }
 
-    deleteConfirmItem?.let { victim ->
-        AlertDialog(
-            onDismissRequest = { deleteConfirmItem = null },
-            title = { Text("Eliminar \${victim.name}") },
-            text = { Text("Se quitará de la lista guardada. Tus ventas pasadas no se borrarán.") },
-            confirmButton = {
-                Button(
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                    onClick = {
-                        scope.launch {
-                            repository.deleteCatalogProduct(activeStore.id, victim.id)
-                            feedback = "Eliminado: \${victim.name}"
-                            deleteConfirmItem = null
+        deleteConfirmItem?.let { victim ->
+            AlertDialog(
+                onDismissRequest = { deleteConfirmItem = null },
+                title = { Text("Eliminar \${victim.name}") },
+                text = { Text("Se quitará de la lista guardada. Tus ventas pasadas no se borrarán.") },
+                confirmButton = {
+                    Button(
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                        onClick = {
+                            scope.launch {
+                                repository.deleteCatalogProduct(activeStore.id, victim.id)
+                                feedback = "Eliminado: \${victim.name}"
+                                deleteConfirmItem = null
+                            }
                         }
-                    }
-                ) { Text("Eliminar") }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleteConfirmItem = null }) { Text("Cancelar") }
-            }
-        )
+                    ) { Text("Eliminar") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { deleteConfirmItem = null }) { Text("Cancelar") }
+                }
+            )
+        }
     }
 }
 `,
@@ -2296,7 +2455,7 @@ fun CatalogCleanupScreen(
     name: 'HistoryScreen.kt',
     language: 'kotlin',
     category: 'ui',
-    summary: 'Historial y reportes solo para el dueño: Hoy, Semana, Mes y rango Desde/Hasta con DatePickerDialog, más turnos y WhatsApp.',
+    summary: 'Historial y reportes solo para dueño: filtros por fecha y cajero, cuentas por cajero y exportación Excel (CSV) y PDF.',
     content: `package pe.vozcaja.pos.ui.history
 
 import android.app.DatePickerDialog
@@ -2310,23 +2469,34 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import pe.vozcaja.pos.core.export.ReportExportHelper
+import pe.vozcaja.pos.core.rubric.RubricCatalog
 import pe.vozcaja.pos.core.whatsapp.WhatsappShareHelper
 import pe.vozcaja.pos.data.model.Store
 import pe.vozcaja.pos.data.repository.FirestoreRepository
@@ -2335,6 +2505,7 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HistoryScreen(
     store: Store?,
@@ -2342,13 +2513,21 @@ fun HistoryScreen(
 ) {
     val activeStore = store ?: return
     val context = LocalContext.current
+    val rubric = remember(activeStore.rubricId, activeStore.category) {
+        RubricCatalog.resolveForStore(activeStore.rubricId, activeStore.category)
+    }
+    val staffShortLabel = remember(rubric) { rubric.labelStaff.split(" / ").firstOrNull() ?: "Cajero" }
+
     val sales by remember(activeStore.id) { repository.observeStoreSales(activeStore.id) }
         .collectAsState(initial = emptyList())
     val shifts by remember(activeStore.id) { repository.observeStoreShifts(activeStore.id) }
         .collectAsState(initial = emptyList())
 
     var rangeMode by remember { mutableIntStateOf(1) } // 0=Hoy, 1=Semana, 2=Mes, 3=Fechas
-    var subTab by remember { mutableIntStateOf(0) } // 0=Ventas, 1=Turnos
+    var subTab by remember { mutableIntStateOf(0) } // 0=Ventas, 1=Por cajero, 2=Turnos
+    var staffFilter by remember { mutableStateOf("all") }
+    var staffMenuOpen by remember { mutableStateOf(false) }
+    var exportFeedback by remember { mutableStateOf<String?>(null) }
 
     val nowCal = remember { Calendar.getInstance() }
     var customFromMs by remember {
@@ -2382,17 +2561,32 @@ fun HistoryScreen(
         Triple(start, end, title)
     }
 
-    val filteredSales = remember(sales, startMs, endMs) {
+    val staffOptions = remember(sales, shifts) {
+        (sales.map { it.employeeName } + shifts.map { it.employeeName })
+            .map { it.ifBlank { "Dueño" } }
+            .distinct()
+            .sorted()
+    }
+
+    val dateFilteredSales = remember(sales, startMs, endMs) {
         sales.filter {
             val ms = it.createdAt?.toDate()?.time ?: System.currentTimeMillis()
             ms in startMs..endMs
         }
     }
-    val filteredShifts = remember(shifts, startMs, endMs) {
+    val filteredSales = remember(dateFilteredSales, staffFilter) {
+        if (staffFilter == "all") dateFilteredSales
+        else dateFilteredSales.filter { it.employeeName.ifBlank { "Dueño" } == staffFilter }
+    }
+    val filteredShifts = remember(shifts, startMs, endMs, staffFilter) {
         shifts.filter {
             val ms = it.openedAt?.toDate()?.time ?: System.currentTimeMillis()
-            ms in startMs..endMs
+            val matchStaff = staffFilter == "all" || it.employeeName.ifBlank { "Dueño" } == staffFilter
+            ms in startMs..endMs && matchStaff
         }
+    }
+    val cashierSummary = remember(dateFilteredSales) {
+        ReportExportHelper.buildCashierSummary(dateFilteredSales)
     }
     val total = filteredSales.sumOf { it.amount }
     val avg = if (filteredSales.isNotEmpty()) total / filteredSales.size else 0.0
@@ -2412,21 +2606,64 @@ fun HistoryScreen(
     }
 
     Column(
-        modifier = Modifier.fillMaxSize().padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        modifier = Modifier.fillMaxSize().padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Column {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text("Historial", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                 Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Button(onClick = {
-                val summary = "*Reporte \${activeStore.name}* (\${activeStore.code})\\n" +
-                    "Periodo: \$label\\n" +
-                    "Total: \${String.format(Locale("es", "PE"), "S/ %.2f", total)}\\n" +
-                    "Ventas: \${filteredSales.size} · Prom: \${String.format(Locale("es", "PE"), "S/ %.2f", avg)}"
-                WhatsappShareHelper.openWhatsappChat(context, activeStore.whatsapp, summary)
-            }) { Text("WhatsApp") }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        exportFeedback = ReportExportHelper.exportSalesCsv(
+                            context = context,
+                            storeName = activeStore.name,
+                            storeCode = activeStore.code,
+                            periodLabel = label,
+                            staffLabel = staffShortLabel,
+                            staffFilterLabel = if (staffFilter == "all") "Todos" else staffFilter,
+                            sales = filteredSales,
+                            summary = cashierSummary
+                        )
+                    }
+                ) { Text("Excel") }
+                OutlinedButton(
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        exportFeedback = ReportExportHelper.exportSalesPdf(
+                            context = context,
+                            storeName = activeStore.name,
+                            storeCode = activeStore.code,
+                            periodLabel = label,
+                            staffLabel = staffShortLabel,
+                            staffFilterLabel = if (staffFilter == "all") "Todos" else staffFilter,
+                            sales = filteredSales,
+                            summary = cashierSummary
+                        )
+                    }
+                ) { Text("PDF") }
+                Button(
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        val summary = "*Reporte \${activeStore.name}* (\${activeStore.code})\\n" +
+                            "Periodo: \$label\\n" +
+                            "Total: \${String.format(Locale("es", "PE"), "S/ %.2f", total)}\\n" +
+                            "Ventas: \${filteredSales.size} · Prom: \${String.format(Locale("es", "PE"), "S/ %.2f", avg)}"
+                        WhatsappShareHelper.openWhatsappChat(context, activeStore.whatsapp, summary)
+                    }
+                ) { Text("WhatsApp") }
+            }
+        }
+
+        exportFeedback?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
@@ -2446,6 +2683,38 @@ fun HistoryScreen(
                 }
                 OutlinedButton(onClick = { pickDate(customToMs) { customToMs = it } }, modifier = Modifier.weight(1f)) {
                     Text("Hasta: \${dateFmt.format(Date(customToMs))}")
+                }
+            }
+        }
+
+        if (staffOptions.size > 1) {
+            ExposedDropdownMenuBox(
+                expanded = staffMenuOpen,
+                onExpandedChange = { staffMenuOpen = !staffMenuOpen }
+            ) {
+                OutlinedTextField(
+                    value = if (staffFilter == "all") "Todos (\${rubric.labelStaff})" else staffFilter,
+                    onValueChange = {},
+                    readOnly = true,
+                    singleLine = true,
+                    label = { Text("Filtrar por \${staffShortLabel.lowercase()}") },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = staffMenuOpen) },
+                    modifier = Modifier.menuAnchor().fillMaxWidth()
+                )
+                ExposedDropdownMenu(
+                    expanded = staffMenuOpen,
+                    onDismissRequest = { staffMenuOpen = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Todos (\${rubric.labelStaff})") },
+                        onClick = { staffFilter = "all"; staffMenuOpen = false }
+                    )
+                    staffOptions.forEach { name ->
+                        DropdownMenuItem(
+                            text = { Text(name) },
+                            onClick = { staffFilter = name; staffMenuOpen = false }
+                        )
+                    }
                 }
             }
         }
@@ -2473,12 +2742,13 @@ fun HistoryScreen(
 
         TabRow(selectedTabIndex = subTab) {
             Tab(selected = subTab == 0, onClick = { subTab = 0 }, text = { Text("Ventas (\${filteredSales.size})") })
-            Tab(selected = subTab == 1, onClick = { subTab = 1 }, text = { Text("Turnos (\${filteredShifts.size})") })
+            Tab(selected = subTab == 1, onClick = { subTab = 1 }, text = { Text("Por \${staffShortLabel.lowercase()}") })
+            Tab(selected = subTab == 2, onClick = { subTab = 2 }, text = { Text("Turnos (\${filteredShifts.size})") })
         }
 
         LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (subTab == 0) {
-                items(filteredSales, key = { it.id }) { sale ->
+            when (subTab) {
+                0 -> items(filteredSales, key = { it.id }) { sale ->
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(sale.itemName, fontWeight = FontWeight.Medium)
@@ -2492,8 +2762,33 @@ fun HistoryScreen(
                     }
                     HorizontalDivider(modifier = Modifier.padding(top = 6.dp))
                 }
-            } else {
-                items(filteredShifts, key = { it.id }) { sh ->
+                1 -> items(cashierSummary, key = { it.employeeName }) { row ->
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(row.employeeName, fontWeight = FontWeight.Medium)
+                                Text(
+                                    "\${row.saleCount} ventas · \${String.format(Locale.US, "%.0f%%", row.sharePct)} del total",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text(String.format(Locale("es", "PE"), "S/ %.2f", row.totalAmount), fontWeight = FontWeight.Bold)
+                        }
+                        LinearProgressIndicator(
+                            progress = { (row.sharePct / 100.0).toFloat().coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            TextButton(onClick = {
+                                staffFilter = row.employeeName
+                                subTab = 0
+                            }) { Text("Ver sus ventas") }
+                        }
+                    }
+                    HorizontalDivider()
+                }
+                else -> items(filteredShifts, key = { it.id }) { sh ->
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(sh.employeeName, fontWeight = FontWeight.Medium)

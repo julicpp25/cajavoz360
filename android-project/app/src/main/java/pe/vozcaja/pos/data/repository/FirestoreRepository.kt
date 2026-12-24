@@ -425,7 +425,8 @@ class FirestoreRepository(
         note: String?,
         trackStock: Boolean,
         stock: Int,
-        itemId: String? = null
+        itemId: String? = null,
+        photoBase64: String? = null
     ): Result<Unit> = runCatching {
         val normalizedKey = Normalizer.normalize(name.trim().lowercase(Locale("es", "PE")), Normalizer.Form.NFD)
             .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
@@ -440,26 +441,28 @@ class FirestoreRepository(
                 note = note?.trim()?.ifBlank { null },
                 trackStock = trackStock,
                 stock = stock.coerceAtLeast(0),
-                itemId = itemId
+                itemId = itemId,
+                photoBase64 = photoBase64
             )
             return@runCatching
         }
         val docId = itemId?.takeIf { it.isNotBlank() } ?: normalizedKey
+        val payload = mutableMapOf<String, Any?>(
+            "name" to name.trim(),
+            "normalizedKey" to normalizedKey,
+            "barcode" to barcode.trim(),
+            "referencePrice" to referencePrice,
+            "note" to note?.trim()?.ifBlank { null },
+            "trackStock" to trackStock,
+            "stock" to if (trackStock) stock.coerceAtLeast(0) else 0,
+            "lowStockThreshold" to 3,
+            "updatedAt" to Timestamp.now()
+        )
+        if (photoBase64 != null) {
+            payload["photoBase64"] = photoBase64.ifBlank { null }
+        }
         storesRef.document(storeId).collection("catalog").document(docId)
-            .set(
-                mapOf(
-                    "name" to name.trim(),
-                    "normalizedKey" to normalizedKey,
-                    "barcode" to barcode.trim(),
-                    "referencePrice" to referencePrice,
-                    "note" to note?.trim()?.ifBlank { null },
-                    "trackStock" to trackStock,
-                    "stock" to if (trackStock) stock.coerceAtLeast(0) else 0,
-                    "lowStockThreshold" to 3,
-                    "updatedAt" to Timestamp.now()
-                ),
-                com.google.firebase.firestore.SetOptions.merge()
-            ).await()
+            .set(payload, com.google.firebase.firestore.SetOptions.merge()).await()
     }
 
     suspend fun deleteCatalogProduct(storeId: String, itemId: String): Result<Unit> = runCatching {
@@ -830,7 +833,8 @@ object LocalDemoMemory {
         note: String?,
         trackStock: Boolean,
         stock: Int,
-        itemId: String? = null
+        itemId: String? = null,
+        photoBase64: String? = null
     ) {
         val cFlow = catalogByStore.getOrPut(storeId) { kotlinx.coroutines.flow.MutableStateFlow(emptyList()) }
         val now = Timestamp.now()
@@ -850,6 +854,11 @@ object LocalDemoMemory {
                         note = note,
                         trackStock = trackStock,
                         stock = if (trackStock) stock else 0,
+                        photoBase64 = when {
+                            photoBase64 == null -> it.photoBase64
+                            photoBase64.isBlank() -> null
+                            else -> photoBase64
+                        },
                         updatedAt = now
                     )
                 } else {
@@ -868,6 +877,7 @@ object LocalDemoMemory {
                     trackStock = trackStock,
                     stock = if (trackStock) stock else 0,
                     lowStockThreshold = 3,
+                    photoBase64 = photoBase64?.ifBlank { null },
                     salesCount = 1,
                     totalRevenue = referencePrice,
                     updatedAt = now
@@ -1097,6 +1107,7 @@ object LocalDemoMemory {
                     put("barcode", c.barcode); put("referencePrice", c.referencePrice)
                     put("note", c.note ?: ""); put("trackStock", c.trackStock); put("stock", c.stock)
                     put("lowStockThreshold", c.lowStockThreshold)
+                    put("photoBase64", c.photoBase64 ?: "")
                     put("salesCount", c.salesCount); put("totalRevenue", c.totalRevenue)
                 })
             }
@@ -1209,6 +1220,7 @@ object LocalDemoMemory {
                             trackStock = o.optBoolean("trackStock", false),
                             stock = o.optInt("stock", 0),
                             lowStockThreshold = o.optInt("lowStockThreshold", 3),
+                            photoBase64 = o.optString("photoBase64").ifBlank { null },
                             salesCount = o.optInt("salesCount", 0),
                             totalRevenue = o.optDouble("totalRevenue", 0.0)
                         )

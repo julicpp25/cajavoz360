@@ -60,6 +60,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import pe.vozcaja.pos.core.export.ReportExportHelper
 import pe.vozcaja.pos.core.rubric.RubricCatalog
 import pe.vozcaja.pos.core.voice.VoiceSaleParser
 import pe.vozcaja.pos.core.whatsapp.WhatsappShareHelper
@@ -462,6 +466,9 @@ fun ShiftPosScreen(
             text = {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(savedCatalog, key = { it.id }) { item ->
+                        val thumb = remember(item.photoBase64) {
+                            ReportExportHelper.decodeBase64Bitmap(item.photoBase64)?.asImageBitmap()
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -475,8 +482,20 @@ fun ShiftPosScreen(
                                     quickPickOpen = false
                                 }
                                 .padding(vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
+                            if (thumb != null) {
+                                Image(
+                                    bitmap = thumb,
+                                    contentDescription = item.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                )
+                                Spacer(modifier = Modifier.size(10.dp))
+                            }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(item.name, fontWeight = FontWeight.Medium)
                                 Text(
@@ -495,7 +514,7 @@ fun ShiftPosScreen(
                 TextButton(onClick = {
                     quickPickOpen = false
                     onOpenCatalog()
-                }) { Text("Administrar") }
+                }) { Text(if (isOwner) "Administrar" else "Ver lista") }
             },
             dismissButton = {
                 TextButton(onClick = { quickPickOpen = false }) { Text("Cerrar") }

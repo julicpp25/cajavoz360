@@ -540,6 +540,7 @@ export default function App() {
       trackStock?: boolean;
       stock?: number;
       lowStockThreshold?: number;
+      photoUrl?: string;
     }) => {
       if (!activeStore) return;
       const now = new Date().toISOString();
@@ -570,6 +571,7 @@ export default function App() {
                   trackStock: payload.trackStock ?? c.trackStock ?? false,
                   stock: payload.trackStock ? payload.stock ?? c.stock ?? 0 : undefined,
                   lowStockThreshold: payload.lowStockThreshold ?? c.lowStockThreshold ?? 3,
+                  photoUrl: payload.photoUrl === '' ? undefined : payload.photoUrl ?? c.photoUrl,
                   updatedAt: now,
                 }
               : c
@@ -587,6 +589,7 @@ export default function App() {
             trackStock: payload.trackStock ?? false,
             stock: payload.trackStock ? payload.stock ?? 0 : undefined,
             lowStockThreshold: payload.lowStockThreshold ?? 3,
+            photoUrl: payload.photoUrl || undefined,
             salesCount: 1,
             totalRevenue: payload.referencePrice,
             updatedAt: now,
