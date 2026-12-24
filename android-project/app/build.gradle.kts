@@ -21,7 +21,12 @@ android {
         buildConfigField(
             "String",
             "GOOGLE_WEB_CLIENT_ID",
-            "\"${System.getenv("GOOGLE_WEB_CLIENT_ID") ?: "REEMPLAZAR_WEB_CLIENT_ID.apps.googleusercontent.com"}\""
+            "\"${System.getenv("GOOGLE_WEB_CLIENT_ID") ?: "41449749934-pb3k0nuuoh2m0uule37bi4di8jdtf9as.apps.googleusercontent.com"}\""
+        )
+        buildConfigField(
+            "String",
+            "FIRESTORE_DATABASE_ID",
+            "\"${System.getenv("FIRESTORE_DATABASE_ID") ?: "ai-studio-vozcajaposstudio-78b6fef7-6ed2-48ba-bbca-a6d94fc4ae85"}\""
         )
         buildConfigField(
             "String",

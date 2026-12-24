@@ -27,6 +27,15 @@ import type {
 } from './types/pos';
 import { downloadAndroidProjectZip } from './utils/exportZip';
 import { generateStoreCode, hashPin, verifyPin } from './utils/pinHash';
+import type { User } from 'firebase/auth';
+import {
+  fetchOwnerCloudData,
+  FIREBASE_PROJECT_ID,
+  signInWithGoogle,
+  signOutCloud,
+  subscribeAuth,
+  syncStoreToCloud,
+} from './firebase';
 
 const LAST_EMAIL_KEY = 'vozcaja_last_owner_email';
 
@@ -90,6 +99,12 @@ export default function App() {
       return '';
     }
   });
+  const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [cloudBusy, setCloudBusy] = useState(false);
+
+  useEffect(() => {
+    return subscribeAuth((u) => setCloudUser(u));
+  }, []);
 
   useEffect(() => {
     const onOnline = () => setIsOnline(true);
@@ -824,6 +839,79 @@ export default function App() {
     [stores]
   );
 
+  const handleCloudSignIn = useCallback(async () => {
+    setCloudBusy(true);
+    try {
+      const u = await signInWithGoogle();
+      setCloudUser(u);
+      notify(`Conectado a la nube: ${u.email ?? 'Google'}`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'No se pudo iniciar sesión con Google.');
+    } finally {
+      setCloudBusy(false);
+    }
+  }, [notify]);
+
+  const handleCloudSignOut = useCallback(async () => {
+    await signOutCloud();
+    setCloudUser(null);
+    notify('Sesión de nube cerrada.');
+  }, [notify]);
+
+  const handleCloudPush = useCallback(async () => {
+    if (!cloudUser || !activeStore) return;
+    setCloudBusy(true);
+    try {
+      const storeCatalog = catalog.filter((c) => c.storeId === activeStore.id);
+      const storeSales = sales.filter((s) => s.storeId === activeStore.id);
+      const storeEmployees = employees.filter((e) => e.storeId === activeStore.id);
+      const res = await syncStoreToCloud(
+        cloudUser,
+        activeStore,
+        storeCatalog,
+        storeSales,
+        storeEmployees
+      );
+      notify(
+        `Nube actualizada: ${res.syncedCatalog} productos, ${res.syncedSales} ventas y ${res.syncedEmployees} colaboradores.`
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Error al subir datos a la nube.');
+    } finally {
+      setCloudBusy(false);
+    }
+  }, [activeStore, catalog, cloudUser, employees, notify, sales]);
+
+  const handleCloudPull = useCallback(async () => {
+    if (!cloudUser) return;
+    setCloudBusy(true);
+    try {
+      const data = await fetchOwnerCloudData(cloudUser.uid);
+      if (data.stores.length === 0) {
+        notify('Aún no hay tiendas guardadas en la nube para esta cuenta.');
+        return;
+      }
+      const mergeById = <T extends { id: string }>(current: T[], incoming: T[]): T[] => {
+        const map = new Map<string, T>();
+        current.forEach((item) => map.set(item.id, item));
+        incoming.forEach((item) => map.set(item.id, item));
+        return Array.from(map.values());
+      };
+      setStores((prev) => mergeById(prev, data.stores));
+      setEmployees((prev) => mergeById(prev, data.employees));
+      setShifts((prev) => mergeById(prev, data.shifts));
+      setSales((prev) => mergeById(prev, data.sales));
+      setCatalog((prev) => mergeById(prev, data.catalog));
+      notify(
+        `Recuperados ${data.stores.length} negocios, ${data.catalog.length} productos y ${data.sales.length} ventas.`
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Error al recuperar datos de la nube.');
+    } finally {
+      setCloudBusy(false);
+    }
+  }, [cloudUser, notify]);
+
   return (
     <div className="min-h-screen flex flex-col bg-[#F5F6F8] text-slate-900">
       {/* Strict 3-zone Top Bar Contract */}
@@ -944,6 +1032,13 @@ export default function App() {
                   trialConfig={trialConfig}
                   activeStore={activeStore}
                   session={session}
+                  cloudEmail={cloudUser?.email ?? null}
+                  cloudBusy={cloudBusy}
+                  cloudProjectId={FIREBASE_PROJECT_ID}
+                  onCloudSignIn={handleCloudSignIn}
+                  onCloudSignOut={handleCloudSignOut}
+                  onCloudPush={handleCloudPush}
+                  onCloudPull={handleCloudPull}
                   onUpdateLicense={handleUpdateLicense}
                   onOpenCodeTab={openCodeFile}
                   onOpenAdminTab={() => setActiveTab('admin')}

@@ -2,11 +2,34 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    // Default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
     // ------------------------------------------------------------------
-    // Primitivas de identidad y validación
+    // Global hardened primitives
     // ------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
     function isSignedIn() {
       return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidOptionalString(data, field, maxLen) {
+      return !(field in data.keys())
+        || data[field] == null
+        || (data[field] is string && data[field].size() <= maxLen);
     }
 
     function isSuperAdmin() {
@@ -33,13 +56,12 @@ service cloud.firestore {
       return s.licenseStatus == "active" && s.isAdminBlocked == false;
     }
 
-    // Formato obligatorio: pbkdf2$<iteraciones>$<saltHex16B>$<hashHex32B>
     function isValidPinHash(value) {
       return value is string
+        && value.size() <= 160
         && value.matches('^pbkdf2\\$[0-9]{5,7}\\$[0-9a-f]{32}\\$[0-9a-f]{64}$');
     }
 
-    // Garantiza que nunca se persista un PIN en texto plano
     function hasNoPlaintextPin(data) {
       return !('pin' in data.keys())
         && !('rawPin' in data.keys())
@@ -47,165 +69,268 @@ service cloud.firestore {
         && !('plainPin' in data.keys());
     }
 
-    function isValidLicenseStatus(status) {
-      return status in ["active", "suspended", "expired"];
+    // ------------------------------------------------------------------
+    // Entity validation blueprints
+    // ------------------------------------------------------------------
+    function isValidStoreData(data) {
+      return hasNoPlaintextPin(data)
+        && data.code is string && data.code.size() <= 16 && data.code.matches('^[A-Z]{3}-[A-Z0-9]{4}$')
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 160
+        && data.whatsapp is string && data.whatsapp.size() <= 24
+        && isValidPinHash(data.pinHash)
+        && data.licenseStatus in ["active", "suspended", "expired"]
+        && data.licensePlan in ["free_trial", "free"]
+        && data.isAdminBlocked is bool
+        && isValidOptionalString(data, 'category', 80)
+        && isValidOptionalString(data, 'subCategory', 80)
+        && isValidOptionalString(data, 'rubricId', 64)
+        && isValidOptionalString(data, 'accentColor', 16)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
-    function isValidLicensePlan(plan) {
-      return plan in ["free_trial", "free"];
+    function isValidEmployeeData(data) {
+      return hasNoPlaintextPin(data)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
+        && isValidPinHash(data.pinHash)
+        && data.active is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidShiftData(data) {
+      return data.employeeId is string && data.employeeId.size() >= 1 && data.employeeId.size() <= 128
+        && data.employeeName is string && data.employeeName.size() >= 1 && data.employeeName.size() <= 80
+        && data.openedAt is timestamp
+        && (!('closedAt' in data.keys()) || data.closedAt == null || data.closedAt is timestamp)
+        && data.totalSales is number && data.totalSales >= 0 && data.totalSales < 10000000
+        && data.saleCount is int && data.saleCount >= 0 && data.saleCount < 1000000
+        && data.sentWhatsapp is bool
+        && (!('closedWithoutWhatsapp' in data.keys()) || data.closedWithoutWhatsapp is bool);
+    }
+
+    function isValidSaleData(data) {
+      return data.rawVoiceText is string && data.rawVoiceText.size() <= 240
+        && data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 120
+        && data.amount is number && data.amount > 0 && data.amount < 100000
+        && data.employeeId is string && data.employeeId.size() >= 1 && data.employeeId.size() <= 128
+        && data.employeeName is string && data.employeeName.size() >= 1 && data.employeeName.size() <= 80
+        && data.shiftId is string && data.shiftId.size() >= 1 && data.shiftId.size() <= 128
+        && isValidOptionalString(data, 'barcode', 64)
+        && isValidOptionalString(data, 'note', 160)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCatalogData(data) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.normalizedKey is string && data.normalizedKey.size() >= 1 && data.normalizedKey.size() <= 120
+        && data.referencePrice is number && data.referencePrice > 0 && data.referencePrice < 100000
+        && isValidOptionalString(data, 'barcode', 64)
+        && isValidOptionalString(data, 'note', 160)
+        && (!('trackStock' in data.keys()) || data.trackStock is bool)
+        && (!('stock' in data.keys()) || data.stock == null || (data.stock is int && data.stock >= 0 && data.stock < 1000000))
+        && (!('lowStockThreshold' in data.keys()) || (data.lowStockThreshold is int && data.lowStockThreshold >= 0 && data.lowStockThreshold <= 10000))
+        && isValidOptionalString(data, 'photoBase64', 120000)
+        && isValidOptionalString(data, 'photoUrl', 120000)
+        && (!('salesCount' in data.keys()) || (data.salesCount is int && data.salesCount >= 0))
+        && (!('totalRevenue' in data.keys()) || (data.totalRevenue is number && data.totalRevenue >= 0))
+        && data.updatedAt is timestamp;
     }
 
     // ------------------------------------------------------------------
-    // Colección de administradores: solo lectura propia, gestión consola/admin
+    // Coleccion admins (solo lectura propia)
     // ------------------------------------------------------------------
     match /admins/{uid} {
-      allow get: if isSignedIn() && request.auth.uid == uid;
+      allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
       allow list, create, update, delete: if false;
     }
 
     // ------------------------------------------------------------------
-    // Límite global de tiendas de prueba (trialCap = 100)
+    // Configuracion global de cupo gratuito
     // ------------------------------------------------------------------
     match /config/trial {
       allow get: if isSignedIn();
-      allow update: if isSuperAdmin()
-        || (
-          // Incremento atómico exactamente +1 durante el alta de tienda free_trial
-          isSignedIn()
-          && request.resource.data.diff(resource.data).affectedKeys()
-               .hasOnly(['registeredTrialCount', 'updatedAt'])
-          && request.resource.data.registeredTrialCount == resource.data.registeredTrialCount + 1
-          && request.resource.data.registeredTrialCount <= resource.data.trialCap
-        );
       allow create, delete: if isSuperAdmin();
+      allow update: if isSignedIn() && (
+        isSuperAdmin()
+        || (
+          incoming().diff(existing()).affectedKeys().hasOnly(['registeredTrialCount', 'updatedAt'])
+          && incoming().registeredTrialCount is int
+          && incoming().registeredTrialCount == existing().registeredTrialCount + 1
+          && incoming().registeredTrialCount <= existing().trialCap
+          && incoming().updatedAt == request.time
+        )
+      );
     }
 
     // ------------------------------------------------------------------
-    // Índice único de código de tienda (evita códigos duplicados)
-    // storeCodes/{code} -> { storeId, active }
+    // Indice unico de codigo de tienda (sin PII)
     // ------------------------------------------------------------------
     match /storeCodes/{code} {
-      // Permite resolver el codigoTienda antes de vincular turno de colaborador
-      allow get: if true;
+      allow get: if isValidId(code) && code.matches('^[A-Z]{3}-[A-Z0-9]{4}$');
       allow list: if isSuperAdmin();
       allow create: if isSignedIn()
-        && request.resource.data.keys().hasAll(['storeId', 'active'])
-        && request.resource.data.storeId is string
-        && code.matches('^[A-Z]{3}-[A-Z0-9]{4}$');
-      allow update, delete: if isSuperAdmin()
-        || isStoreOwner(resource.data.storeId);
+        && isValidId(code)
+        && code.matches('^[A-Z]{3}-[A-Z0-9]{4}$')
+        && incoming().keys().hasAll(['storeId', 'active'])
+        && incoming().keys().hasOnly(['storeId', 'active'])
+        && incoming().storeId is string
+        && isValidId(incoming().storeId)
+        && incoming().active == true;
+      allow update: if isSignedIn()
+        && isValidId(code)
+        && incoming().keys().hasAll(['storeId', 'active'])
+        && incoming().keys().hasOnly(['storeId', 'active'])
+        && incoming().storeId == existing().storeId
+        && incoming().active is bool
+        && (isSuperAdmin() || isStoreOwner(existing().storeId));
+      allow delete: if isSignedIn() && isValidId(code) && (isSuperAdmin() || isStoreOwner(existing().storeId));
     }
 
     // ------------------------------------------------------------------
     // Tiendas: stores/{storeId}
     // ------------------------------------------------------------------
     match /stores/{storeId} {
-      // El dueño ve su tienda; el superadmin lista y gestiona todas.
-      // Nota: para login de colaborador por codigoTienda, resuelve storeId vía storeCodes/{code}.
-      allow get: if isSuperAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+      allow get: if isSignedIn() && isValidId(storeId) && (
+        isSuperAdmin()
+        || existing().ownerUid == request.auth.uid
+      );
       allow list: if isSuperAdmin()
         || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
 
       allow create: if isSignedIn()
-        && hasNoPlaintextPin(request.resource.data)
-        && request.resource.data.ownerUid == request.auth.uid
-        && request.resource.data.ownerEmail == request.auth.token.email
-        && request.resource.data.code is string
-        && request.resource.data.code.matches('^[A-Z]{3}-[A-Z0-9]{4}$')
-        && request.resource.data.name is string
-        && request.resource.data.name.size() >= 2
-        && request.resource.data.name.size() <= 80
-        && request.resource.data.whatsapp is string
-        && isValidPinHash(request.resource.data.pinHash)
-        && request.resource.data.licenseStatus == "active"
-        && request.resource.data.licensePlan == "free_trial"
-        && request.resource.data.isAdminBlocked == false
-        // Verifica atomicidad contra config/trial (máximo 100 tiendas free_trial)
-        && getAfter(/databases/$(database)/documents/config/trial).data.registeredTrialCount
-           <= get(/databases/$(database)/documents/config/trial).data.trialCap
-        && getAfter(/databases/$(database)/documents/config/trial).data.registeredTrialCount
-           == get(/databases/$(database)/documents/config/trial).data.registeredTrialCount + 1;
-
-      allow update: if isSuperAdmin()
-        || (
-          isSignedIn()
-          && resource.data.ownerUid == request.auth.uid
-          && hasNoPlaintextPin(request.resource.data)
-          // El dueño NO puede alterar campos de licencia ni bloqueo administrativo
-          && !request.resource.data.diff(resource.data).affectedKeys()
-                .hasAny(['licenseStatus', 'licensePlan', 'isAdminBlocked', 'ownerUid', 'ownerEmail', 'code'])
-          && isValidPinHash(request.resource.data.pinHash)
+        && isValidId(storeId)
+        && incoming().keys().hasAll(['code', 'name', 'ownerUid', 'ownerEmail', 'whatsapp', 'pinHash', 'licenseStatus', 'licensePlan', 'isAdminBlocked', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['code', 'name', 'category', 'subCategory', 'rubricId', 'accentColor', 'ownerUid', 'ownerEmail', 'whatsapp', 'pinHash', 'licenseStatus', 'licensePlan', 'isAdminBlocked', 'createdAt', 'updatedAt'])
+        && isValidStoreData(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().ownerEmail == request.auth.token.email
+        && incoming().licenseStatus == "active"
+        && incoming().licensePlan == "free_trial"
+        && incoming().isAdminBlocked == false
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          !exists(/databases/$(database)/documents/config/trial)
+          || (
+            getAfter(/databases/$(database)/documents/config/trial).data.registeredTrialCount
+              <= get(/databases/$(database)/documents/config/trial).data.trialCap
+            && getAfter(/databases/$(database)/documents/config/trial).data.registeredTrialCount
+              == get(/databases/$(database)/documents/config/trial).data.registeredTrialCount + 1
+          )
         );
 
-      allow delete: if isSuperAdmin();
+      allow update: if isSignedIn()
+        && isValidId(storeId)
+        && isValidStoreData(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().ownerEmail == existing().ownerEmail
+        && incoming().code == existing().code
+        && (
+          (isSuperAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'whatsapp', 'category', 'subCategory', 'rubricId', 'accentColor', 'pinHash', 'licenseStatus', 'licensePlan', 'isAdminBlocked', 'updatedAt']))
+          || (
+            existing().ownerUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'whatsapp', 'category', 'subCategory', 'rubricId', 'accentColor', 'pinHash', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isSignedIn() && isValidId(storeId) && isSuperAdmin();
 
       // ----------------------------------------------------------------
       // Colaboradores: stores/{storeId}/employees/{empId}
       // ----------------------------------------------------------------
       match /employees/{empId} {
-        allow read: if isSuperAdmin() || isStoreOwner(storeId);
-        allow create: if (isSuperAdmin() || isStoreOwner(storeId))
-          && hasNoPlaintextPin(request.resource.data)
-          && request.resource.data.name is string
-          && request.resource.data.name.size() >= 2
-          && isValidPinHash(request.resource.data.pinHash)
-          && request.resource.data.active is bool;
-        allow update: if (isSuperAdmin() || isStoreOwner(storeId))
-          && hasNoPlaintextPin(request.resource.data)
-          && isValidPinHash(request.resource.data.pinHash);
-        allow delete: if isSuperAdmin() || isStoreOwner(storeId);
+        allow get: if isSignedIn() && isValidId(storeId) && isValidId(empId) && (isSuperAdmin() || isStoreOwner(storeId));
+        allow list: if isSuperAdmin() || isStoreOwner(storeId);
+        allow create: if isSignedIn()
+          && isValidId(storeId) && isValidId(empId)
+          && incoming().keys().hasAll(['name', 'pinHash', 'active', 'createdAt'])
+          && incoming().keys().hasOnly(['name', 'pinHash', 'active', 'createdAt'])
+          && isValidEmployeeData(incoming())
+          && incoming().createdAt == request.time
+          && (isSuperAdmin() || isStoreOwner(storeId));
+        allow update: if isSignedIn()
+          && isValidId(storeId) && isValidId(empId)
+          && isValidEmployeeData(incoming())
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'pinHash', 'active'])
+          && (isSuperAdmin() || isStoreOwner(storeId));
+        allow delete: if isSignedIn() && isValidId(storeId) && isValidId(empId) && (isSuperAdmin() || isStoreOwner(storeId));
       }
 
       // ----------------------------------------------------------------
       // Turnos: stores/{storeId}/shifts/{shiftId}
       // ----------------------------------------------------------------
       match /shifts/{shiftId} {
-        allow read: if isSuperAdmin() || isStoreOwner(storeId);
-        allow create: if (isSuperAdmin() || isStoreOwner(storeId))
-          && storeHasActiveLicense(storeId)
-          && request.resource.data.employeeId is string
-          && request.resource.data.employeeName is string
-          && request.resource.data.totalSales == 0
-          && request.resource.data.sentWhatsapp == false;
-        allow update: if (isSuperAdmin() || isStoreOwner(storeId))
-          && storeHasActiveLicense(storeId);
-        allow delete: if isSuperAdmin();
+        allow get: if isSignedIn() && isValidId(storeId) && isValidId(shiftId) && (isSuperAdmin() || isStoreOwner(storeId));
+        allow list: if isSuperAdmin() || isStoreOwner(storeId);
+        allow create: if isSignedIn()
+          && isValidId(storeId) && isValidId(shiftId)
+          && incoming().keys().hasAll(['employeeId', 'employeeName', 'openedAt', 'totalSales', 'saleCount', 'sentWhatsapp'])
+          && incoming().keys().hasOnly(['employeeId', 'employeeName', 'openedAt', 'closedAt', 'totalSales', 'saleCount', 'sentWhatsapp', 'closedWithoutWhatsapp'])
+          && isValidShiftData(incoming())
+          && incoming().openedAt == request.time
+          && incoming().totalSales == 0
+          && incoming().saleCount == 0
+          && incoming().sentWhatsapp == false
+          && (isSuperAdmin() || (isStoreOwner(storeId) && storeHasActiveLicense(storeId)));
+        allow update: if isSignedIn()
+          && isValidId(storeId) && isValidId(shiftId)
+          && isValidShiftData(incoming())
+          && incoming().openedAt == existing().openedAt
+          && incoming().employeeId == existing().employeeId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['closedAt', 'totalSales', 'saleCount', 'sentWhatsapp', 'closedWithoutWhatsapp'])
+          && (isSuperAdmin() || (isStoreOwner(storeId) && storeHasActiveLicense(storeId)));
+        allow delete: if isSignedIn() && isValidId(storeId) && isValidId(shiftId) && isSuperAdmin();
       }
 
       // ----------------------------------------------------------------
-      // Ventas por voz: stores/{storeId}/sales/{saleId}
+      // Ventas: stores/{storeId}/sales/{saleId}
       // ----------------------------------------------------------------
       match /sales/{saleId} {
-        allow read: if isSuperAdmin() || isStoreOwner(storeId);
-        // Bloquea registro de ventas si la licencia está suspended, expired o bloqueada
-        allow create: if (isSuperAdmin() || isStoreOwner(storeId))
-          && storeHasActiveLicense(storeId)
-          && request.resource.data.amount is number
-          && request.resource.data.amount > 0
-          && request.resource.data.amount < 100000
-          && request.resource.data.rawVoiceText is string
-          && request.resource.data.itemName is string
-          && request.resource.data.shiftId is string;
-        // Permite asignar código de barras/QR en Fase 2
-        allow update: if (isSuperAdmin() || isStoreOwner(storeId))
-          && request.resource.data.diff(resource.data).affectedKeys()
-               .hasOnly(['barcode', 'itemName']);
-        allow delete: if isSuperAdmin();
+        allow get: if isSignedIn() && isValidId(storeId) && isValidId(saleId) && (isSuperAdmin() || isStoreOwner(storeId));
+        allow list: if isSuperAdmin() || isStoreOwner(storeId);
+        allow create: if isSignedIn()
+          && isValidId(storeId) && isValidId(saleId)
+          && incoming().keys().hasAll(['rawVoiceText', 'itemName', 'amount', 'employeeId', 'employeeName', 'shiftId', 'createdAt'])
+          && incoming().keys().hasOnly(['rawVoiceText', 'itemName', 'amount', 'employeeId', 'employeeName', 'shiftId', 'barcode', 'note', 'createdAt'])
+          && isValidSaleData(incoming())
+          && incoming().createdAt == request.time
+          && (isSuperAdmin() || (isStoreOwner(storeId) && storeHasActiveLicense(storeId)));
+        allow update: if isSignedIn()
+          && isValidId(storeId) && isValidId(saleId)
+          && isValidSaleData(incoming())
+          && incoming().createdAt == existing().createdAt
+          && incoming().amount == existing().amount
+          && incoming().diff(existing()).affectedKeys().hasOnly(['barcode', 'itemName', 'note'])
+          && (isSuperAdmin() || isStoreOwner(storeId));
+        allow delete: if isSignedIn() && isValidId(storeId) && isValidId(saleId) && isSuperAdmin();
       }
 
       // ----------------------------------------------------------------
-      // Catálogo estructurado (Fase 2: orden asíncrono)
+      // Catalogo / Productos: stores/{storeId}/catalog/{itemId}
       // ----------------------------------------------------------------
       match /catalog/{itemId} {
-        allow read: if isSuperAdmin() || isStoreOwner(storeId);
-        allow create, update: if isSuperAdmin() || isStoreOwner(storeId);
-        allow delete: if isSuperAdmin() || isStoreOwner(storeId);
+        allow get: if isSignedIn() && isValidId(storeId) && isValidId(itemId) && (isSuperAdmin() || isStoreOwner(storeId));
+        allow list: if isSuperAdmin() || isStoreOwner(storeId);
+        allow create: if isSignedIn()
+          && isValidId(storeId) && isValidId(itemId)
+          && incoming().keys().hasAll(['name', 'normalizedKey', 'referencePrice', 'updatedAt'])
+          && incoming().keys().hasOnly(['name', 'normalizedKey', 'barcode', 'referencePrice', 'note', 'trackStock', 'stock', 'lowStockThreshold', 'photoBase64', 'photoUrl', 'salesCount', 'totalRevenue', 'updatedAt'])
+          && isValidCatalogData(incoming())
+          && incoming().updatedAt == request.time
+          && (isSuperAdmin() || isStoreOwner(storeId));
+        allow update: if isSignedIn()
+          && isValidId(storeId) && isValidId(itemId)
+          && isValidCatalogData(incoming())
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'normalizedKey', 'barcode', 'referencePrice', 'note', 'trackStock', 'stock', 'lowStockThreshold', 'photoBase64', 'photoUrl', 'salesCount', 'totalRevenue', 'updatedAt'])
+          && (isSuperAdmin() || isStoreOwner(storeId));
+        allow delete: if isSignedIn() && isValidId(storeId) && isValidId(itemId) && (isSuperAdmin() || isStoreOwner(storeId));
       }
-    }
-
-    // Denegación por defecto
-    match /{document=**} {
-      allow read, write: if false;
     }
   }
 }

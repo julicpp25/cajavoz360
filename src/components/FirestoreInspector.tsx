@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ArrowRight, Lock, ShieldCheck } from 'lucide-react';
+import { ArrowRight, Cloud, Download, Lock, LogOut, ShieldCheck, Upload } from 'lucide-react';
 import type {
   ActiveSession,
   CatalogItemDoc,
@@ -21,6 +21,13 @@ interface FirestoreInspectorProps {
   trialConfig: TrialConfigDoc;
   activeStore: StoreDoc | null;
   session: ActiveSession | null;
+  cloudEmail: string | null;
+  cloudBusy: boolean;
+  cloudProjectId: string;
+  onCloudSignIn: () => void;
+  onCloudSignOut: () => void;
+  onCloudPush: () => void;
+  onCloudPull: () => void;
   onUpdateLicense: (storeId: string, status: LicenseStatus) => void;
   onOpenCodeTab: (path: string) => void;
   onOpenAdminTab: () => void;
@@ -35,6 +42,13 @@ export function FirestoreInspector({
   trialConfig,
   activeStore,
   session,
+  cloudEmail,
+  cloudBusy,
+  cloudProjectId,
+  onCloudSignIn,
+  onCloudSignOut,
+  onCloudPush,
+  onCloudPull,
   onUpdateLicense,
   onOpenCodeTab,
   onOpenAdminTab,
@@ -155,6 +169,63 @@ export function FirestoreInspector({
           <div className="mt-1 text-xl font-bold font-mono tabular-nums text-slate-900">
             {pendingQrCount}
           </div>
+        </div>
+      </div>
+
+      {/* Firebase Cloud Sync Card */}
+      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
+            <Cloud className="w-4 h-4 text-[#0E7C5B] shrink-0" />
+            Nube Firebase ({cloudProjectId})
+          </div>
+          <div className="text-xs text-slate-500 mt-0.5 truncate">
+            {cloudEmail
+              ? `Conectado como ${cloudEmail} · tus datos sobreviven reinstalaciones.`
+              : 'Conecta tu cuenta Google para guardar y recuperar tiendas, productos y ventas.'}
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {!cloudEmail ? (
+            <button
+              type="button"
+              disabled={cloudBusy}
+              onClick={onCloudSignIn}
+              className="px-3 py-1.5 rounded-lg bg-[#0E7C5B] hover:bg-[#0B6549] disabled:opacity-60 text-white text-xs font-semibold whitespace-nowrap"
+            >
+              {cloudBusy ? 'Conectando...' : 'Conectar Google'}
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                disabled={cloudBusy || !inspectedStore}
+                onClick={onCloudPush}
+                className="px-3 py-1.5 rounded-lg bg-[#0E7C5B] hover:bg-[#0B6549] disabled:opacity-60 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                {cloudBusy ? 'Sincronizando...' : 'Subir datos'}
+              </button>
+              <button
+                type="button"
+                disabled={cloudBusy}
+                onClick={onCloudPull}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-60 text-slate-700 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Recuperar
+              </button>
+              <button
+                type="button"
+                disabled={cloudBusy}
+                onClick={onCloudSignOut}
+                className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-500 hover:text-slate-800"
+                title="Cerrar sesión en la nube"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+              </button>
+            </>
+          )}
         </div>
       </div>
 

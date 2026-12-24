@@ -1,0 +1,171 @@
+{
+  "entities": {
+    "Admin": {
+      "title": "Admin",
+      "description": "Documento de administrador global para control RBAC.",
+      "type": "object",
+      "properties": {
+        "role": { "type": "string", "enum": ["superadmin"] },
+        "email": { "type": "string", "maxLength": 160 }
+      },
+      "required": ["role"]
+    },
+    "TrialConfig": {
+      "title": "TrialConfig",
+      "description": "Configuracion global del cupo gratuito de tiendas.",
+      "type": "object",
+      "properties": {
+        "trialCap": { "type": "integer" },
+        "registeredTrialCount": { "type": "integer" },
+        "supportWhatsapp": { "type": "string", "maxLength": 24 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["trialCap", "registeredTrialCount"]
+    },
+    "StoreCode": {
+      "title": "StoreCode",
+      "description": "Indice unico de codigo de tienda sin PII.",
+      "type": "object",
+      "properties": {
+        "storeId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "active": { "type": "boolean" }
+      },
+      "required": ["storeId", "active"]
+    },
+    "Store": {
+      "title": "Store",
+      "description": "Negocio registrado en VozCaja POS con licencia y hash PBKDF2 del PIN.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 16, "pattern": "^[A-Z]{3}-[A-Z0-9]{4}$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "category": { "type": "string", "maxLength": 80 },
+        "subCategory": { "type": "string", "maxLength": 80 },
+        "rubricId": { "type": "string", "maxLength": 64 },
+        "accentColor": { "type": "string", "maxLength": 16 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "ownerEmail": { "type": "string", "maxLength": 160 },
+        "whatsapp": { "type": "string", "maxLength": 24 },
+        "pinHash": { "type": "string", "maxLength": 160, "pattern": "^pbkdf2\\$[0-9]{5,7}\\$[0-9a-f]{32}\\$[0-9a-f]{64}$" },
+        "licenseStatus": { "type": "string", "enum": ["active", "suspended", "expired"] },
+        "licensePlan": { "type": "string", "enum": ["free_trial", "free"] },
+        "isAdminBlocked": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "code",
+        "name",
+        "ownerUid",
+        "ownerEmail",
+        "whatsapp",
+        "pinHash",
+        "licenseStatus",
+        "licensePlan",
+        "isAdminBlocked",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Employee": {
+      "title": "Employee",
+      "description": "Colaborador o cajero de una tienda.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "pinHash": { "type": "string", "maxLength": 160, "pattern": "^pbkdf2\\$[0-9]{5,7}\\$[0-9a-f]{32}\\$[0-9a-f]{64}$" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "pinHash", "active", "createdAt"]
+    },
+    "Shift": {
+      "title": "Shift",
+      "description": "Turno de caja abierto o cerrado con estado de envio WhatsApp.",
+      "type": "object",
+      "properties": {
+        "employeeId": { "type": "string", "maxLength": 128 },
+        "employeeName": { "type": "string", "maxLength": 80 },
+        "openedAt": { "type": "string", "format": "date-time" },
+        "closedAt": { "type": "string", "format": "date-time" },
+        "totalSales": { "type": "number" },
+        "saleCount": { "type": "integer" },
+        "sentWhatsapp": { "type": "boolean" },
+        "closedWithoutWhatsapp": { "type": "boolean" }
+      },
+      "required": ["employeeId", "employeeName", "openedAt", "totalSales", "saleCount", "sentWhatsapp"]
+    },
+    "Sale": {
+      "title": "Sale",
+      "description": "Venta registrada por voz o seleccion rapida.",
+      "type": "object",
+      "properties": {
+        "rawVoiceText": { "type": "string", "maxLength": 240 },
+        "itemName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "amount": { "type": "number" },
+        "employeeId": { "type": "string", "maxLength": 128 },
+        "employeeName": { "type": "string", "maxLength": 80 },
+        "shiftId": { "type": "string", "maxLength": 128 },
+        "barcode": { "type": "string", "maxLength": 64 },
+        "note": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["rawVoiceText", "itemName", "amount", "employeeId", "employeeName", "shiftId", "createdAt"]
+    },
+    "CatalogItem": {
+      "title": "CatalogItem",
+      "description": "Producto o servicio guardado con foto comprimida opcional y stock.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "normalizedKey": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "barcode": { "type": "string", "maxLength": 64 },
+        "referencePrice": { "type": "number" },
+        "note": { "type": "string", "maxLength": 160 },
+        "trackStock": { "type": "boolean" },
+        "stock": { "type": "integer" },
+        "lowStockThreshold": { "type": "integer" },
+        "photoBase64": { "type": "string", "maxLength": 120000 },
+        "photoUrl": { "type": "string", "maxLength": 120000 },
+        "salesCount": { "type": "integer" },
+        "totalRevenue": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "normalizedKey", "referencePrice", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/Admin" },
+      "description": "Documentos de rol superadmin."
+    },
+    "/config/trial": {
+      "schema": { "$ref": "#/entities/TrialConfig" },
+      "description": "Contador global de tiendas gratuitas."
+    },
+    "/storeCodes/{code}": {
+      "schema": { "$ref": "#/entities/StoreCode" },
+      "description": "Indice unico por codigo de tienda."
+    },
+    "/stores/{storeId}": {
+      "schema": { "$ref": "#/entities/Store" },
+      "description": "Datos principales del negocio."
+    },
+    "/stores/{storeId}/employees/{empId}": {
+      "schema": { "$ref": "#/entities/Employee" },
+      "description": "Colaboradores autorizados de la tienda."
+    },
+    "/stores/{storeId}/shifts/{shiftId}": {
+      "schema": { "$ref": "#/entities/Shift" },
+      "description": "Turnos de caja de la tienda."
+    },
+    "/stores/{storeId}/sales/{saleId}": {
+      "schema": { "$ref": "#/entities/Sale" },
+      "description": "Ventas registradas en la tienda."
+    },
+    "/stores/{storeId}/catalog/{itemId}": {
+      "schema": { "$ref": "#/entities/CatalogItem" },
+      "description": "Productos y servicios guardados de la tienda."
+    }
+  }
+}

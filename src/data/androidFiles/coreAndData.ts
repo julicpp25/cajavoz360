@@ -32,7 +32,13 @@ class VozCajaApp : Application() {
                     .build()
             )
         }
-        FirebaseFirestore.getInstance().firestoreSettings = settings
+        val db = if (BuildConfig.FIRESTORE_DATABASE_ID.isNotBlank()) {
+            runCatching { FirebaseFirestore.getInstance(BuildConfig.FIRESTORE_DATABASE_ID) }
+                .getOrElse { FirebaseFirestore.getInstance() }
+        } else {
+            FirebaseFirestore.getInstance()
+        }
+        runCatching { db.firestoreSettings = settings }
     }
 }
 `,
@@ -1002,6 +1008,7 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
+import pe.vozcaja.pos.BuildConfig
 import pe.vozcaja.pos.core.security.PinHasher
 import pe.vozcaja.pos.data.model.AppRoles
 import pe.vozcaja.pos.data.model.CatalogItem
@@ -1017,7 +1024,12 @@ import java.util.Locale
 import kotlin.random.Random
 
 class FirestoreRepository(
-    private val db: FirebaseFirestore = FirebaseFirestore.getInstance(),
+    private val db: FirebaseFirestore = if (BuildConfig.FIRESTORE_DATABASE_ID.isNotBlank()) {
+        runCatching { FirebaseFirestore.getInstance(BuildConfig.FIRESTORE_DATABASE_ID) }
+            .getOrElse { FirebaseFirestore.getInstance() }
+    } else {
+        FirebaseFirestore.getInstance()
+    },
     private val auth: FirebaseAuth = FirebaseAuth.getInstance()
 ) {
     private val storesRef = db.collection("stores")
@@ -1124,8 +1136,8 @@ class FirestoreRepository(
                 "licenseStatus" to LicenseStatus.ACTIVE,
                 "licensePlan" to LicensePlan.FREE_TRIAL,
                 "isAdminBlocked" to false,
-                "createdAt" to now,
-                "updatedAt" to now
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
             )
 
             tx.set(storeDocRef, payload)
@@ -1133,7 +1145,7 @@ class FirestoreRepository(
             if (trialSnap.exists()) {
                 tx.update(
                     trialConfigRef,
-                    mapOf("registeredTrialCount" to currentCount + 1, "updatedAt" to now)
+                    mapOf("registeredTrialCount" to currentCount + 1, "updatedAt" to FieldValue.serverTimestamp())
                 )
             }
         }.await()
@@ -1255,7 +1267,16 @@ class FirestoreRepository(
             saleCount = 0,
             sentWhatsapp = false
         )
-        shiftRef.set(shift).await()
+        shiftRef.set(
+            mapOf(
+                "employeeId" to employee.id,
+                "employeeName" to employee.name,
+                "openedAt" to FieldValue.serverTimestamp(),
+                "totalSales" to 0.0,
+                "saleCount" to 0,
+                "sentWhatsapp" to false
+            )
+        ).await()
         Pair(store, shift)
     }
 
@@ -1308,17 +1329,19 @@ class FirestoreRepository(
                     "shiftId" to shiftId,
                     "barcode" to barcode,
                     "note" to note,
-                    "createdAt" to now
+                    "createdAt" to FieldValue.serverTimestamp()
                 )
             )
-            batch.set(
-                shiftRef,
-                mapOf(
-                    "totalSales" to FieldValue.increment(amount),
-                    "saleCount" to FieldValue.increment(1)
-                ),
-                com.google.firebase.firestore.SetOptions.merge()
-            )
+            if (shiftId != "owner_shift") {
+                batch.set(
+                    shiftRef,
+                    mapOf(
+                        "totalSales" to FieldValue.increment(amount),
+                        "saleCount" to FieldValue.increment(1)
+                    ),
+                    com.google.firebase.firestore.SetOptions.merge()
+                )
+            }
         }.await()
     }
 
@@ -1332,10 +1355,11 @@ class FirestoreRepository(
             LocalDemoMemory.closeShift(storeId, shiftId, sentWhatsapp, closedWithoutWhatsapp)
             return@runCatching
         }
+        if (shiftId == "owner_shift") return@runCatching
         storesRef.document(storeId).collection("shifts").document(shiftId)
             .set(
                 mapOf(
-                    "closedAt" to Timestamp.now(),
+                    "closedAt" to FieldValue.serverTimestamp(),
                     "sentWhatsapp" to sentWhatsapp,
                     "closedWithoutWhatsapp" to closedWithoutWhatsapp
                 ),
@@ -1373,7 +1397,7 @@ class FirestoreRepository(
                 "category" to category,
                 "subCategory" to subCategory,
                 "accentColor" to accentColor,
-                "updatedAt" to Timestamp.now()
+                "updatedAt" to FieldValue.serverTimestamp()
             )
         ).await()
         storesRef.document(storeId).get().await().toObject(Store::class.java)?.copy(id = storeId)
@@ -1438,7 +1462,8 @@ class FirestoreRepository(
             )
             return@runCatching
         }
-        val docId = itemId?.takeIf { it.isNotBlank() } ?: normalizedKey
+        val safeId = normalizedKey.replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "prod_\${System.currentTimeMillis()}" }
+        val docId = itemId?.takeIf { it.isNotBlank() && it.matches(Regex("^[a-zA-Z0-9_\\\\-]+$")) } ?: safeId
         val payload = mutableMapOf<String, Any?>(
             "name" to name.trim(),
             "normalizedKey" to normalizedKey,
@@ -1448,7 +1473,7 @@ class FirestoreRepository(
             "trackStock" to trackStock,
             "stock" to if (trackStock) stock.coerceAtLeast(0) else 0,
             "lowStockThreshold" to 3,
-            "updatedAt" to Timestamp.now()
+            "updatedAt" to FieldValue.serverTimestamp()
         )
         if (photoBase64 != null) {
             payload["photoBase64"] = photoBase64.ifBlank { null }
@@ -1475,7 +1500,7 @@ class FirestoreRepository(
                 mapOf(
                     "trackStock" to true,
                     "stock" to FieldValue.increment(delta.toLong()),
-                    "updatedAt" to Timestamp.now()
+                    "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
     }
@@ -1590,7 +1615,7 @@ class FirestoreRepository(
                 "name" to emp.name,
                 "pinHash" to emp.pinHash,
                 "active" to true,
-                "createdAt" to now
+                "createdAt" to FieldValue.serverTimestamp()
             )
         ).await()
         emp
@@ -1654,7 +1679,7 @@ class FirestoreRepository(
                 "licenseStatus" to licenseStatus,
                 "licensePlan" to licensePlan,
                 "isAdminBlocked" to isAdminBlocked,
-                "updatedAt" to Timestamp.now()
+                "updatedAt" to FieldValue.serverTimestamp()
             )
         ).await()
     }

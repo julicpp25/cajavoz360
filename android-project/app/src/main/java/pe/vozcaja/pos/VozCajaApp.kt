@@ -23,6 +23,12 @@ class VozCajaApp : Application() {
                     .build()
             )
         }
-        FirebaseFirestore.getInstance().firestoreSettings = settings
+        val db = if (BuildConfig.FIRESTORE_DATABASE_ID.isNotBlank()) {
+            runCatching { FirebaseFirestore.getInstance(BuildConfig.FIRESTORE_DATABASE_ID) }
+                .getOrElse { FirebaseFirestore.getInstance() }
+        } else {
+            FirebaseFirestore.getInstance()
+        }
+        runCatching { db.firestoreSettings = settings }
     }
 }
