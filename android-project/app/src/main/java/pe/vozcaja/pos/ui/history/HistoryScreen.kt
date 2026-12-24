@@ -9,9 +9,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -20,7 +23,10 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -36,15 +42,20 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import pe.vozcaja.pos.core.export.ReportExportHelper
 import pe.vozcaja.pos.core.rubric.RubricCatalog
 import pe.vozcaja.pos.core.whatsapp.WhatsappShareHelper
+import pe.vozcaja.pos.data.model.Expense
+import pe.vozcaja.pos.data.model.Sale
 import pe.vozcaja.pos.data.model.Store
 import pe.vozcaja.pos.data.repository.FirestoreRepository
 import pe.vozcaja.pos.ui.theme.WhatsappGreen
@@ -52,6 +63,11 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+
+private sealed class HistoryMovementRow(val sortMs: Long) {
+    data class SaleItem(val sale: Sale, val ts: Long) : HistoryMovementRow(ts)
+    data class ExpenseItem(val expense: Expense, val ts: Long) : HistoryMovementRow(ts)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -61,6 +77,7 @@ fun HistoryScreen(
 ) {
     val activeStore = store ?: return
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val rubric = remember(activeStore.rubricId, activeStore.category) {
         RubricCatalog.resolveForStore(activeStore.rubricId, activeStore.category)
     }
@@ -68,11 +85,14 @@ fun HistoryScreen(
 
     val sales by remember(activeStore.id) { repository.observeStoreSales(activeStore.id) }
         .collectAsState(initial = emptyList())
+    val expenses by remember(activeStore.id) { repository.observeStoreExpenses(activeStore.id, isOwner = true) }
+        .collectAsState(initial = emptyList())
     val shifts by remember(activeStore.id) { repository.observeStoreShifts(activeStore.id) }
         .collectAsState(initial = emptyList())
 
     var rangeMode by remember { mutableIntStateOf(1) } // 0=Hoy, 1=Semana, 2=Mes, 3=Fechas
-    var subTab by remember { mutableIntStateOf(0) } // 0=Ventas, 1=Por cajero, 2=Turnos
+    var movementFilter by remember { mutableIntStateOf(0) } // 0=Todos, 1=Ingresos, 2=Egresos
+    var subTab by remember { mutableIntStateOf(0) } // 0=Movimientos, 1=Por cajero, 2=Turnos
     var staffFilter by remember { mutableStateOf("all") }
     var staffMenuOpen by remember { mutableStateOf(false) }
     var exportFeedback by remember { mutableStateOf<String?>(null) }
@@ -109,8 +129,8 @@ fun HistoryScreen(
         Triple(start, end, title)
     }
 
-    val staffOptions = remember(sales, shifts) {
-        (sales.map { it.employeeName } + shifts.map { it.employeeName })
+    val staffOptions = remember(sales, expenses, shifts) {
+        (sales.map { it.employeeName } + expenses.map { it.employeeName } + shifts.map { it.employeeName })
             .map { it.ifBlank { "Dueño" } }
             .distinct()
             .sorted()
@@ -126,6 +146,13 @@ fun HistoryScreen(
         if (staffFilter == "all") dateFilteredSales
         else dateFilteredSales.filter { it.employeeName.ifBlank { "Dueño" } == staffFilter }
     }
+    val filteredExpenses = remember(expenses, startMs, endMs, staffFilter) {
+        expenses.filter {
+            val ms = it.createdAt?.toDate()?.time ?: System.currentTimeMillis()
+            val matchStaff = staffFilter == "all" || it.employeeName.ifBlank { "Dueño" } == staffFilter
+            ms in startMs..endMs && matchStaff
+        }
+    }
     val filteredShifts = remember(shifts, startMs, endMs, staffFilter) {
         shifts.filter {
             val ms = it.openedAt?.toDate()?.time ?: System.currentTimeMillis()
@@ -133,11 +160,24 @@ fun HistoryScreen(
             ms in startMs..endMs && matchStaff
         }
     }
+
+    val movementRows = remember(filteredSales, filteredExpenses, movementFilter) {
+        val list = mutableListOf<HistoryMovementRow>()
+        if (movementFilter == 0 || movementFilter == 1) {
+            filteredSales.forEach { s -> list.add(HistoryMovementRow.SaleItem(s, s.createdAt?.toDate()?.time ?: 0L)) }
+        }
+        if (movementFilter == 0 || movementFilter == 2) {
+            filteredExpenses.forEach { e -> list.add(HistoryMovementRow.ExpenseItem(e, e.createdAt?.toDate()?.time ?: 0L)) }
+        }
+        list.sortedByDescending { it.sortMs }
+    }
+
     val cashierSummary = remember(dateFilteredSales) {
         ReportExportHelper.buildCashierSummary(dateFilteredSales)
     }
-    val total = filteredSales.sumOf { it.amount }
-    val avg = if (filteredSales.isNotEmpty()) total / filteredSales.size else 0.0
+    val totalIncome = filteredSales.sumOf { it.amount }
+    val totalExpenses = filteredExpenses.sumOf { it.amount }
+    val netBalance = totalIncome - totalExpenses
 
     fun pickDate(initialMs: Long, onPicked: (Long) -> Unit) {
         val cal = Calendar.getInstance().apply { timeInMillis = initialMs }
@@ -182,7 +222,8 @@ fun HistoryScreen(
                             staffLabel = staffShortLabel,
                             staffFilterLabel = if (staffFilter == "all") "Todos" else staffFilter,
                             sales = filteredSales,
-                            summary = cashierSummary
+                            summary = cashierSummary,
+                            expenses = filteredExpenses
                         )
                     }
                 ) { Text("Excel") }
@@ -198,7 +239,8 @@ fun HistoryScreen(
                             staffLabel = staffShortLabel,
                             staffFilterLabel = if (staffFilter == "all") "Todos" else staffFilter,
                             sales = filteredSales,
-                            summary = cashierSummary
+                            summary = cashierSummary,
+                            expenses = filteredExpenses
                         )
                     }
                 ) { Text("PDF") }
@@ -209,8 +251,9 @@ fun HistoryScreen(
                     onClick = {
                         val summary = "*Reporte ${activeStore.name}* (${activeStore.code})\n" +
                             "Periodo: $label\n" +
-                            "Total: ${String.format(Locale("es", "PE"), "S/ %.2f", total)}\n" +
-                            "Ventas: ${filteredSales.size} · Prom: ${String.format(Locale("es", "PE"), "S/ %.2f", avg)}"
+                            "Ingresos (${filteredSales.size}): +${String.format(Locale("es", "PE"), "S/ %.2f", totalIncome)}\n" +
+                            "Egresos (${filteredExpenses.size}): -${String.format(Locale("es", "PE"), "S/ %.2f", totalExpenses)}\n" +
+                            "Balance neto: *${String.format(Locale("es", "PE"), "S/ %.2f", netBalance)}*"
                         WhatsappShareHelper.openWhatsappChat(context, activeStore.whatsapp, summary)
                     }
                 ) { Text("WhatsApp") }
@@ -274,26 +317,26 @@ fun HistoryScreen(
             }
         }
 
+        // KPIs separados: Ingresos | Egresos | Balance neto
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             Card(
                 shape = RoundedCornerShape(14.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                modifier = Modifier.weight(1.2f)
+                modifier = Modifier.weight(1f)
             ) {
                 Column(modifier = Modifier.padding(10.dp)) {
-                    Text("Total", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                    Text(String.format(Locale("es", "PE"), "S/ %.2f", total), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    Text("Ingresos (${filteredSales.size})", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                    Text(String.format(Locale("es", "PE"), "S/ %.2f", totalIncome), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 }
             }
             Card(
                 shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier.weight(0.8f)
+                colors = CardDefaults.cardColors(containerColor = Color(0xFFFEE2E2)),
+                modifier = Modifier.weight(1f)
             ) {
                 Column(modifier = Modifier.padding(10.dp)) {
-                    Text("Ventas", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("${filteredSales.size}", fontWeight = FontWeight.Bold)
+                    Text("Egresos (${filteredExpenses.size})", style = MaterialTheme.typography.labelSmall, color = Color(0xFF991B1B))
+                    Text(String.format(Locale("es", "PE"), "-S/ %.2f", totalExpenses), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.error)
                 }
             }
             Card(
@@ -303,33 +346,108 @@ fun HistoryScreen(
                 modifier = Modifier.weight(1f)
             ) {
                 Column(modifier = Modifier.padding(10.dp)) {
-                    Text("Promedio", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(String.format(Locale("es", "PE"), "S/ %.2f", avg), fontWeight = FontWeight.Bold)
+                    Text("Balance neto", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(String.format(Locale("es", "PE"), "S/ %.2f", netBalance), fontWeight = FontWeight.Bold)
                 }
             }
         }
 
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            FilterChip(
+                selected = movementFilter == 0,
+                onClick = { movementFilter = 0 },
+                label = { Text("Todos", style = MaterialTheme.typography.labelSmall) },
+                modifier = Modifier.weight(1f)
+            )
+            FilterChip(
+                selected = movementFilter == 1,
+                onClick = { movementFilter = 1 },
+                label = { Text("Ingresos", style = MaterialTheme.typography.labelSmall) },
+                modifier = Modifier.weight(1f)
+            )
+            FilterChip(
+                selected = movementFilter == 2,
+                onClick = { movementFilter = 2 },
+                label = { Text("Egresos", style = MaterialTheme.typography.labelSmall) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+
         TabRow(selectedTabIndex = subTab) {
-            Tab(selected = subTab == 0, onClick = { subTab = 0 }, text = { Text("Ventas (${filteredSales.size})") })
+            val movTitle = when (movementFilter) {
+                1 -> "Ingresos (${filteredSales.size})"
+                2 -> "Egresos (${filteredExpenses.size})"
+                else -> "Mov. (${filteredSales.size + filteredExpenses.size})"
+            }
+            Tab(selected = subTab == 0, onClick = { subTab = 0 }, text = { Text(movTitle) })
             Tab(selected = subTab == 1, onClick = { subTab = 1 }, text = { Text("Por ${staffShortLabel.lowercase()}") })
             Tab(selected = subTab == 2, onClick = { subTab = 2 }, text = { Text("Turnos (${filteredShifts.size})") })
         }
 
         LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             when (subTab) {
-                0 -> items(filteredSales, key = { it.id }) { sale ->
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(sale.itemName, fontWeight = FontWeight.Medium)
-                            Text(
-                                "${sale.employeeName} · ${sale.createdAt?.toDate()?.let { dateTimeFmt.format(it) }.orEmpty()}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                0 -> items(
+                    items = movementRows,
+                    key = { row ->
+                        when (row) {
+                            is HistoryMovementRow.SaleItem -> "hs_" + row.sale.id.ifBlank { "${row.ts}_${row.sale.itemName}" }
+                            is HistoryMovementRow.ExpenseItem -> "he_" + row.expense.id.ifBlank { "${row.ts}_${row.expense.description}" }
                         }
-                        Text(String.format(Locale("es", "PE"), "S/ %.2f", sale.amount), fontWeight = FontWeight.SemiBold)
                     }
-                    HorizontalDivider(modifier = Modifier.padding(top = 6.dp))
+                ) { row ->
+                    when (row) {
+                        is HistoryMovementRow.SaleItem -> {
+                            val sale = row.sale
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(sale.itemName, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        "Ingreso · ${sale.employeeName} · ${sale.createdAt?.toDate()?.let { dateTimeFmt.format(it) }.orEmpty()}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Text(
+                                    text = String.format(Locale("es", "PE"), "+S/ %.2f", sale.amount),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            HorizontalDivider(modifier = Modifier.padding(top = 6.dp))
+                        }
+                        is HistoryMovementRow.ExpenseItem -> {
+                            val exp = row.expense
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(exp.description, fontWeight = FontWeight.Medium, color = Color(0xFF7F1D1D))
+                                    Text(
+                                        "Egreso · ${exp.category} (${exp.paymentSource}) · ${exp.employeeName} · ${exp.createdAt?.toDate()?.let { dateTimeFmt.format(it) }.orEmpty()}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color(0xFF991B1B)
+                                    )
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = String.format(Locale("es", "PE"), "-S/ %.2f", exp.amount),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                    IconButton(
+                                        onClick = { scope.launch { repository.deleteExpense(activeStore.id, exp) } },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Delete,
+                                            contentDescription = "Borrar egreso",
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            HorizontalDivider(modifier = Modifier.padding(top = 6.dp))
+                        }
+                    }
                 }
                 1 -> items(cashierSummary, key = { it.employeeName }) { row ->
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
@@ -352,7 +470,7 @@ fun HistoryScreen(
                             TextButton(onClick = {
                                 staffFilter = row.employeeName
                                 subTab = 0
-                            }) { Text("Ver sus ventas") }
+                            }) { Text("Ver sus movimientos") }
                         }
                     }
                     HorizontalDivider()
@@ -362,7 +480,7 @@ fun HistoryScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(sh.employeeName, fontWeight = FontWeight.Medium)
                             Text(
-                                text = "${sh.saleCount} ventas · " + when {
+                                text = "${sh.saleCount} vts / ${sh.expenseCount} egr · " + when {
                                     sh.closedAt == null -> "Abierto"
                                     sh.sentWhatsapp -> "Enviado WhatsApp"
                                     else -> "Cerrado sin WhatsApp"
@@ -371,7 +489,12 @@ fun HistoryScreen(
                                 color = if (sh.closedAt != null && !sh.sentWhatsapp) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Text(String.format(Locale("es", "PE"), "S/ %.2f", sh.totalSales), fontWeight = FontWeight.SemiBold)
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(String.format(Locale("es", "PE"), "+S/ %.2f", sh.totalSales), fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                            if (sh.totalExpenses > 0) {
+                                Text(String.format(Locale("es", "PE"), "-S/ %.2f", sh.totalExpenses), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                            }
+                        }
                     }
                     HorizontalDivider(modifier = Modifier.padding(top = 6.dp))
                 }

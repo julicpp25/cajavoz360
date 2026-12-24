@@ -20,6 +20,28 @@ object AppRoles {
         email?.trim()?.equals(SUPER_ADMIN_EMAIL, ignoreCase = true) == true
 }
 
+enum class ExpenseCategory(val label: String) {
+    MERCADERIA("Mercadería"),
+    PERSONAL("Personal"),
+    SERVICIOS("Servicios"),
+    OTROS("Otros");
+
+    companion object {
+        fun fromLabel(raw: String?): ExpenseCategory =
+            entries.firstOrNull { it.label.equals(raw?.trim(), ignoreCase = true) } ?: OTROS
+    }
+}
+
+enum class ExpensePaymentSource(val value: String, val label: String) {
+    CAJA("caja", "Caja"),
+    EXTERNO("externo", "Externo");
+
+    companion object {
+        fun fromValue(raw: String?): ExpensePaymentSource =
+            entries.firstOrNull { it.value.equals(raw?.trim(), ignoreCase = true) } ?: CAJA
+    }
+}
+
 data class Store(
     val id: String = "",
     val code: String = "",
@@ -62,8 +84,11 @@ data class Shift(
     val closedAt: Timestamp? = null,
     val totalSales: Double = 0.0,
     val saleCount: Int = 0,
+    val totalExpenses: Double = 0.0,
+    val expenseCount: Int = 0,
     val sentWhatsapp: Boolean = false,
-    val closedWithoutWhatsapp: Boolean = false
+    val closedWithoutWhatsapp: Boolean = false,
+    val pendingSync: Boolean = false
 )
 
 data class Sale(
@@ -76,7 +101,23 @@ data class Sale(
     val shiftId: String = "",
     val barcode: String? = null,
     val note: String? = null,
-    val createdAt: Timestamp? = null
+    val createdAt: Timestamp? = null,
+    val pendingSync: Boolean = false
+)
+
+data class Expense(
+    val id: String = "",
+    val description: String = "",
+    val amount: Double = 0.0,
+    val category: String = ExpenseCategory.MERCADERIA.label,
+    val paymentSource: String = ExpensePaymentSource.CAJA.value,
+    val employeeId: String = "",
+    val employeeName: String = "",
+    val shiftId: String = "",
+    val note: String? = null,
+    val rawVoiceText: String? = null,
+    val createdAt: Timestamp? = null,
+    val pendingSync: Boolean = false
 )
 
 data class CatalogItem(
@@ -92,7 +133,8 @@ data class CatalogItem(
     val photoBase64: String? = null,
     val salesCount: Int = 0,
     val totalRevenue: Double = 0.0,
-    val updatedAt: Timestamp? = null
+    val updatedAt: Timestamp? = null,
+    val pendingSync: Boolean = false
 )
 
 data class TrialConfig(

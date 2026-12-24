@@ -94,11 +94,25 @@ class AuthViewModel(
                             activeStore = store,
                             activeShift = null,
                             isOwnerSession = true,
-                            isSuperAdmin = superAdmin
+                            isSuperAdmin = superAdmin,
+                            infoMessage = "Cuenta creada. Enviamos correo de bienvenida/verificación a ${store.ownerEmail}."
                         )
                     }
                     watchLicense(store.id)
                     onReady(store)
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(loading = false, errorMessage = err.message) }
+                }
+        }
+    }
+
+    fun sendPinResetEmail(email: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(loading = true, errorMessage = null, infoMessage = null) }
+            repository.sendOwnerPinResetEmail(email)
+                .onSuccess { msg ->
+                    _uiState.update { it.copy(loading = false, infoMessage = msg) }
                 }
                 .onFailure { err ->
                     _uiState.update { it.copy(loading = false, errorMessage = err.message) }
@@ -167,6 +181,18 @@ class AuthViewModel(
                     _uiState.update { it.copy(activeStore = updated) }
                 }
             }
+        }
+    }
+
+    fun resetLocalAuthState() {
+        storeObserverJob?.cancel()
+        repository.signOut()
+        _uiState.update {
+            it.copy(
+                loading = false,
+                errorMessage = null,
+                infoMessage = "Sesión local limpiada. Si tu PIN quedó desincronizado, usa 'Reiniciar claves en Nube Firebase'."
+            )
         }
     }
 

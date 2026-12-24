@@ -6,9 +6,10 @@
 - `pinHash` must match PBKDF2 format `^pbkdf2\$[0-9]{5,7}\$[0-9a-f]{32}\$[0-9a-f]{64}$`.
 - Owners cannot alter `licenseStatus`, `licensePlan`, `isAdminBlocked`, `ownerUid`, `ownerEmail`, or `code`.
 - `isSuperAdmin()` email check strictly enforces `request.auth.token.email_verified == true`.
-- Every subcollection (`employees`, `staff`, `shifts`, `sales`, `catalog`) checks the parent `/stores/{storeId}` via Master Gate (`isStoreOwner(storeId)`, `isActiveStaff(storeId)`, or `isSuperAdmin()`).
+- Every subcollection (`employees`, `staff`, `shifts`, `sales`, `expenses`, `catalog`) checks the parent `/stores/{storeId}` via Master Gate (`isStoreOwner(storeId)`, `isActiveStaff(storeId)`, or `isSuperAdmin()`).
+- Expenses restrict `"Personal"` payroll/admin records exclusively to the Store Owner and SuperAdmin; active staff can only create/read their own non-`"Personal"` shift expenses.
 - Collaborators authenticate via Firebase Auth (`staff/{staffUid}` linked to `employees/{empId}`) resolved by SHA-256 hashed `staffLookup/{lookupId}`; `staffLookup` never exposes PII or `allow list`.
-- Deleting a collaborator removes `employees/{empId}`, `staff/{staffUid}`, and `staffLookup/{lookupId}` only; `sales` and `shifts` delete stays locked to `isSuperAdmin()`.
+- Deleting a collaborator removes `employees/{empId}`, `staff/{staffUid}`, and `staffLookup/{lookupId}` only; `sales`, `expenses`, and `shifts` remain preserved for auditing.
 - Store creation checks `config/trial` atomically if it exists, preventing deadlock on a brand-new empty Firestore database.
 - Product thumbnails (`photoBase64` / `photoUrl`) are bounded to `<= 120000` characters (~90 KB) to prevent oversized document attacks.
 - All `allow list` queries enforce `resource.data.ownerUid == request.auth.uid` (or parent store ownership / active staff membership).

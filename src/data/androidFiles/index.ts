@@ -26,6 +26,8 @@ export const PROJECT_TREE_SUMMARY = `vozcaja-pos-android/
 │           ├── VozCajaApp.kt
 │           ├── MainActivity.kt
 │           ├── core/
+│           │   ├── barcode/QrBarcodeHelper.kt
+│           │   ├── export/ReportExportHelper.kt
 │           │   ├── security/PinHasher.kt
 │           │   ├── voice/VoiceSaleParser.kt
 │           │   └── whatsapp/WhatsappShareHelper.kt

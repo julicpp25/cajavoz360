@@ -1,25 +1,34 @@
 package pe.vozcaja.pos.ui.catalog
 
+import android.Manifest
+import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -27,6 +36,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -48,10 +58,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.launch
+import pe.vozcaja.pos.core.barcode.QrBarcodeHelper
 import pe.vozcaja.pos.core.export.ReportExportHelper
 import pe.vozcaja.pos.core.rubric.RubricCatalog
 import pe.vozcaja.pos.data.model.CatalogItem
@@ -101,7 +116,6 @@ fun CatalogCleanupScreen(
             .map { (key, list) -> Triple(key, list.first().itemName, list.map { it.amount }.average()) }
     }
 
-    // Formulario para crear o completar desde dictados por voz (solo dueño)
     var itemName by remember { mutableStateOf("") }
     var barcode by remember { mutableStateOf("") }
     var refPrice by remember { mutableStateOf("") }
@@ -112,17 +126,6 @@ fun CatalogCleanupScreen(
     var feedback by remember { mutableStateOf<String?>(null) }
     val manualStockDrafts = remember { mutableStateMapOf<String, String>() }
 
-    val createPhotoLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetContent()
-    ) { uri ->
-        if (uri != null) {
-            val encoded = ReportExportHelper.uriToCompressedBase64(context, uri)
-            if (encoded != null) photoBase64 = encoded
-            else feedback = "No se pudo leer la imagen seleccionada."
-        }
-    }
-
-    // Diálogo de edición completa (solo dueño)
     var editingItem by remember { mutableStateOf<CatalogItem?>(null) }
     var editName by remember { mutableStateOf("") }
     var editPrice by remember { mutableStateOf("") }
@@ -132,6 +135,61 @@ fun CatalogCleanupScreen(
     var editTrackStock by remember { mutableStateOf(false) }
     var editStockText by remember { mutableStateOf("0") }
     var deleteConfirmItem by remember { mutableStateOf<CatalogItem?>(null) }
+    var qrPreviewItem by remember { mutableStateOf<CatalogItem?>(null) }
+    var scanTarget by remember { mutableStateOf("create") }
+
+    val scanLauncher = rememberLauncherForActivityResult(ScanContract()) { res ->
+        val code = res.contents?.trim().orEmpty()
+        if (code.isNotBlank()) {
+            if (scanTarget == "edit") editBarcode = code else barcode = code
+            feedback = "Código escaneado: $code"
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            scanLauncher.launch(
+                ScanOptions().apply {
+                    setDesiredBarcodeFormats(ScanOptions.ALL_CODE_TYPES)
+                    setPrompt("Escanea código de barras o QR")
+                    setBeepEnabled(true)
+                    setOrientationLocked(false)
+                }
+            )
+        } else {
+            feedback = "Permite el acceso a la cámara para escanear códigos."
+        }
+    }
+
+    fun startScan(target: String) {
+        scanTarget = target
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            scanLauncher.launch(
+                ScanOptions().apply {
+                    setDesiredBarcodeFormats(ScanOptions.ALL_CODE_TYPES)
+                    setPrompt("Escanea código de barras o QR")
+                    setBeepEnabled(true)
+                    setOrientationLocked(false)
+                }
+            )
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    val createPhotoLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            val encoded = ReportExportHelper.uriToCompressedBase64(context, uri)
+            if (encoded != null) photoBase64 = encoded
+            else feedback = "No se pudo leer la imagen seleccionada."
+        }
+    }
 
     val editPhotoLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
@@ -163,18 +221,37 @@ fun CatalogCleanupScreen(
         item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text(rubric.labelCatalog, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                TextButton(onClick = onBack) { Text("Caja") }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (catalog.any { it.barcode.isNotBlank() }) {
+                        OutlinedButton(
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            onClick = {
+                                feedback = ReportExportHelper.exportQrLabelsPdf(
+                                    context = context,
+                                    storeName = activeStore.name,
+                                    storeCode = activeStore.code,
+                                    items = catalog
+                                )
+                            }
+                        ) {
+                            Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("PDF QR", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    TextButton(onClick = onBack) { Text("Caja") }
+                }
             }
             Text(
-                text = if (isOwner) "Ordena los más vendidos poco a poco. Foto y stock son opcionales."
-                else "Solo lectura · pide al dueño editar precios, fotos o stock.",
+                text = if (isOwner) "Escanea códigos de barras de fábrica o genera códigos QR internos para bodega e imprímelos en PDF."
+                else "Solo lectura · pide al dueño editar precios, fotos, códigos o stock.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                label = { Text("Buscar ${rubric.labelCatalogSingular.lowercase()}...") },
+                label = { Text("Buscar ${rubric.labelCatalogSingular.lowercase()} o código...") },
                 shape = RoundedCornerShape(12.dp),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
@@ -263,10 +340,59 @@ fun CatalogCleanupScreen(
                         OutlinedTextField(
                             value = barcode,
                             onValueChange = { barcode = it },
-                            label = { Text("Código de barras / QR (opcional)") },
+                            label = { Text("Código de barras o QR interno (VC-...)") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { startScan("create") },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Escanear")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    barcode = QrBarcodeHelper.generateInternalCode(
+                                        itemName = itemName.ifBlank { rubric.labelCatalogSingular },
+                                        existingCodes = catalog.map { it.barcode }
+                                    )
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Generar QR")
+                            }
+                        }
+                        if (barcode.isNotBlank()) {
+                            val qrBmp = remember(barcode) {
+                                QrBarcodeHelper.encodeQrBitmap(barcode, 140)?.asImageBitmap()
+                            }
+                            if (qrBmp != null) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color(0xFFF8FAFC))
+                                        .padding(8.dp)
+                                ) {
+                                    Image(bitmap = qrBmp, contentDescription = barcode, modifier = Modifier.size(56.dp))
+                                    Column {
+                                        Text(
+                                            text = if (QrBarcodeHelper.isInternalQrCode(barcode)) "QR interno listo" else "Código vinculado",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(barcode, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                                    }
+                                }
+                            }
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Checkbox(checked = trackStock, onCheckedChange = { trackStock = it })
@@ -304,7 +430,6 @@ fun CatalogCleanupScreen(
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) { Text("Guardar") }
-                        feedback?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
                     }
                 }
             }
@@ -336,6 +461,9 @@ fun CatalogCleanupScreen(
             val thumb = remember(item.photoBase64) {
                 ReportExportHelper.decodeBase64Bitmap(item.photoBase64)?.asImageBitmap()
             }
+            val qrThumb = remember(item.barcode) {
+                if (item.barcode.isNotBlank()) QrBarcodeHelper.encodeQrBitmap(item.barcode, 96)?.asImageBitmap() else null
+            }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -352,21 +480,42 @@ fun CatalogCleanupScreen(
                                 .clip(RoundedCornerShape(8.dp))
                         )
                         Spacer(modifier = Modifier.size(10.dp))
+                    } else if (qrThumb != null) {
+                        Image(
+                            bitmap = qrThumb,
+                            contentDescription = item.barcode,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { qrPreviewItem = item }
+                        )
+                        Spacer(modifier = Modifier.size(10.dp))
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(item.name, fontWeight = FontWeight.Medium)
                         Text(
                             String.format(Locale("es", "PE"), "S/ %.2f", item.referencePrice) +
+                                (if (item.barcode.isNotBlank()) " · ${item.barcode}" else "") +
                                 (if (!item.note.isNullOrBlank()) " · ${item.note}" else ""),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Text(
-                        text = if (item.trackStock) "Stock: ${item.stock}" else "Sin stock",
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (item.trackStock && item.stock <= item.lowStockThreshold) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
-                    )
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = if (item.trackStock) "Stock: ${item.stock}" else "Sin stock",
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (item.trackStock && item.stock <= item.lowStockThreshold) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                        )
+                        if (item.barcode.isNotBlank()) {
+                            Text(
+                                text = "Ver QR",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.clickable { qrPreviewItem = item }
+                            )
+                        }
+                    }
                 }
                 if (isOwner) {
                     Row(
@@ -411,13 +560,39 @@ fun CatalogCleanupScreen(
                             Spacer(modifier = Modifier.weight(1f))
                         }
                         TextButton(onClick = { openEditor(item) }) {
-                            Text("Editar")
+                            Text("Editar / QR")
                         }
                     }
                 }
             }
             HorizontalDivider()
         }
+    }
+
+    qrPreviewItem?.let { item ->
+        val bigQr = remember(item.barcode) {
+            QrBarcodeHelper.encodeQrBitmap(item.barcode, 360)?.asImageBitmap()
+        }
+        AlertDialog(
+            onDismissRequest = { qrPreviewItem = null },
+            title = { Text(item.name) },
+            text = {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (bigQr != null) {
+                        Image(bitmap = bigQr, contentDescription = item.barcode, modifier = Modifier.size(200.dp))
+                    }
+                    Text(item.barcode, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                    Text(String.format(Locale("es", "PE"), "Precio ref.: S/ %.2f", item.referencePrice), style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { qrPreviewItem = null }) { Text("Cerrar") }
+            }
+        )
     }
 
     if (isOwner) {
@@ -476,10 +651,45 @@ fun CatalogCleanupScreen(
                         OutlinedTextField(
                             value = editBarcode,
                             onValueChange = { editBarcode = it },
-                            label = { Text("Código de barras / QR (opcional)") },
+                            label = { Text("Código de barras / QR") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(onClick = { startScan("edit") }, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Escanear")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    editBarcode = QrBarcodeHelper.generateInternalCode(
+                                        itemName = editName.ifBlank { current.name },
+                                        existingCodes = catalog.map { it.barcode }
+                                    )
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Generar QR")
+                            }
+                        }
+                        if (editBarcode.isNotBlank()) {
+                            val editQrBmp = remember(editBarcode) {
+                                QrBarcodeHelper.encodeQrBitmap(editBarcode, 150)?.asImageBitmap()
+                            }
+                            if (editQrBmp != null) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Image(bitmap = editQrBmp, contentDescription = editBarcode, modifier = Modifier.size(56.dp))
+                                    Text(editBarcode, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                                }
+                            }
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,

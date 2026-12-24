@@ -36,6 +36,7 @@ fun MainHomeScreen(
     isOwner: Boolean,
     isSuperAdmin: Boolean,
     onStoreUpdated: (Store) -> Unit,
+    onLockCashier: () -> Unit = {},
     onLogout: () -> Unit
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -92,6 +93,7 @@ fun MainHomeScreen(
                         shift = shift,
                         isOwner = isOwner,
                         onOpenCatalog = { selectedTab = 1 },
+                        onLockCashier = onLockCashier,
                         onLogout = onLogout
                     )
                     1 -> CatalogCleanupScreen(
@@ -105,6 +107,7 @@ fun MainHomeScreen(
                     3 -> MyStoreScreen(
                         store = store,
                         onStoreUpdated = onStoreUpdated,
+                        onLockCashier = onLockCashier,
                         onLogout = onLogout
                     )
                     4 -> AdminDashboardScreen(

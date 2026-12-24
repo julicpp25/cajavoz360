@@ -15,16 +15,29 @@ object WhatsappShareHelper {
         openedTime: String,
         closedTime: String,
         saleCount: Int,
-        totalSales: Double
+        totalSales: Double,
+        expenseCount: Int = 0,
+        totalExpenses: Double = 0.0,
+        cashExpenses: Double = 0.0
     ): String {
-        val formattedTotal = String.format(Locale("es", "PE"), "S/ %.2f", totalSales)
+        val pe = Locale("es", "PE")
+        val fmtIncome = String.format(pe, "S/ %.2f", totalSales)
+        val fmtExpenses = String.format(pe, "S/ %.2f", totalExpenses)
+        val fmtCashExp = String.format(pe, "S/ %.2f", cashExpenses)
+        val netCash = totalSales - cashExpenses
+        val fmtNetCash = String.format(pe, "S/ %.2f", netCash)
+
         return buildString {
             appendLine("*Cierre de turno — $storeName* ($storeCode)")
             appendLine()
             appendLine("Colaborador: $employeeName")
             appendLine("Horario: $openedTime - $closedTime")
             appendLine("Ventas registradas: $saleCount")
-            appendLine("Total acumulado: *$formattedTotal*")
+            appendLine("Ingresos totales: *$fmtIncome*")
+            if (expenseCount > 0 || totalExpenses > 0.0) {
+                appendLine("Egresos registrados ($expenseCount): *-$fmtExpenses* (de caja: -$fmtCashExp)")
+                appendLine("Efectivo neto en caja: *$fmtNetCash*")
+            }
             appendLine()
             append("Enviado desde VozCaja POS")
         }

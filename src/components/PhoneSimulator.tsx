@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDownCircle,
   ArrowLeft,
   Barcode,
   Calendar,
@@ -14,11 +15,16 @@ import {
   EyeOff,
   FileSpreadsheet,
   FileText,
+  KeyRound,
+  Lock,
   LogOut,
+  Mail,
   Mic,
   MicOff,
   Package,
   Pencil,
+  QrCode,
+  ScanLine,
   Search,
   Shield,
   ShieldAlert,
@@ -39,6 +45,9 @@ import type {
   ActiveSession,
   CatalogItemDoc,
   EmployeeDoc,
+  ExpenseCategory,
+  ExpenseDoc,
+  ExpensePaymentSource,
   LicenseStatus,
   SaleDoc,
   ShiftDoc,
@@ -51,14 +60,21 @@ import {
   buildShiftWhatsappMessage,
   buildWhatsappUrl,
   formatSoles,
-  parseVoiceSale,
+  inferExpenseCategory,
+  parseVoiceMovement,
 } from '../utils/voiceParser';
 import {
   exportFilteredSalesCsv,
   exportFilteredSalesPdf,
+  exportQrLabelsPdf,
   resizeImageToDataUrl,
 } from '../utils/reportExport';
-import { BarcodeSvg } from './BarcodeSvg';
+import {
+  BarcodeSvg,
+  generateInternalBodegaCode,
+  isInternalQrCode,
+  QrCodeSvg,
+} from './BarcodeSvg';
 
 interface PhoneSimulatorProps {
   screen: SimulatorScreen;
@@ -67,11 +83,13 @@ interface PhoneSimulatorProps {
   employees: EmployeeDoc[];
   shifts: ShiftDoc[];
   sales: SaleDoc[];
+  expenses: ExpenseDoc[];
   catalog: CatalogItemDoc[];
   trialConfig: TrialConfigDoc;
   googleAccounts: { email: string; name: string }[];
   lastOwnerEmail: string;
   isOnline: boolean;
+  pendingSyncCount: number;
   session: ActiveSession | null;
   activeStore: StoreDoc | null;
   onRegisterOwner: (payload: {
@@ -83,7 +101,7 @@ interface PhoneSimulatorProps {
     accentColor?: string;
     whatsapp: string;
     pin: string;
-  }) => Promise<{ ok: boolean; error?: string; store?: StoreDoc }>;
+  }) => Promise<{ ok: boolean; error?: string; store?: StoreDoc; welcomeEmailSent?: boolean }>;
   onLoginOwner: (payload: {
     email: string;
     pin: string;
@@ -100,8 +118,19 @@ interface PhoneSimulatorProps {
     barcode?: string | null;
     note?: string;
   }) => void;
+  onRecordExpense: (payload: {
+    rawVoiceText?: string;
+    description: string;
+    amount: number;
+    category: ExpenseCategory;
+    paymentSource: ExpensePaymentSource;
+    note?: string;
+  }) => void;
+  onDeleteExpense: (expenseId: string) => void;
   onCloseShift: (sentWhatsapp: boolean, closedWithoutWhatsapp?: boolean) => void;
   onVerifyOwnerPin: (storeId: string, pin: string) => Promise<boolean>;
+  onSendPinReset: (email: string) => Promise<{ ok: boolean; error?: string; message?: string }>;
+  onLockCashier: () => void;
   onAssignBarcode: (payload: {
     itemId?: string;
     normalizedKey: string;
@@ -186,19 +215,25 @@ export function PhoneSimulator({
   employees,
   shifts,
   sales,
+  expenses,
   catalog,
   trialConfig,
   googleAccounts,
   lastOwnerEmail,
   isOnline,
+  pendingSyncCount,
   session,
   activeStore,
   onRegisterOwner,
   onLoginOwner,
   onLoginEmployee,
   onRecordSale,
+  onRecordExpense,
+  onDeleteExpense,
   onCloseShift,
   onVerifyOwnerPin,
+  onSendPinReset,
+  onLockCashier,
   onAssignBarcode,
   onDeleteCatalogItem,
   onSetStock,
@@ -235,6 +270,11 @@ export function PhoneSimulator({
   const [ownerPin, setOwnerPin] = useState('');
   const [ownerError, setOwnerError] = useState<string | null>(null);
   const [ownerBusy, setOwnerBusy] = useState(false);
+  const [welcomeBanner, setWelcomeBanner] = useState<string | null>(null);
+  const [pinResetOpen, setPinResetOpen] = useState(false);
+  const [pinResetEmail, setPinResetEmail] = useState('');
+  const [pinResetBusy, setPinResetBusy] = useState(false);
+  const [pinResetFeedback, setPinResetFeedback] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
 
   const registerRubric = useMemo(() => getRubricById(selectedRubricId), [selectedRubricId]);
 
@@ -251,14 +291,18 @@ export function PhoneSimulator({
   const [empError, setEmpError] = useState<string | null>(null);
   const [empBusy, setEmpBusy] = useState(false);
 
-  // Shift / Voice sale state
+  // Shift / Voice sale & expense state
+  const [movementMode, setMovementMode] = useState<'sale' | 'expense'>('sale');
   const [voiceInput, setVoiceInput] = useState('');
-  const [pendingSale, setPendingSale] = useState<{
+  const [pendingMovement, setPendingMovement] = useState<{
+    type: 'sale' | 'expense';
     rawText: string;
     itemName: string;
     amountText: string;
     barcode?: string | null;
     note: string;
+    category: ExpenseCategory;
+    paymentSource: ExpensePaymentSource;
   } | null>(null);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [isListening, setIsListening] = useState(false);
@@ -268,6 +312,8 @@ export function PhoneSimulator({
   const [exitPinError, setExitPinError] = useState<string | null>(null);
   const [quickPickOpen, setQuickPickOpen] = useState(false);
   const [quickPickQuery, setQuickPickQuery] = useState('');
+  const [scannerOpen, setScannerOpen] = useState<'pos' | 'catalog' | null>(null);
+  const [scannerCodeInput, setScannerCodeInput] = useState('');
   const [lastCreatedNote, setLastCreatedNote] = useState<string | null>(null);
 
   // Products / progressive stock editor state
@@ -285,6 +331,7 @@ export function PhoneSimulator({
   // History filters state (Owner only)
   const [historyRange, setHistoryRange] = useState<'today' | 'week' | 'month' | 'custom'>('week');
   const [historyView, setHistoryView] = useState<'sales' | 'cashiers' | 'shifts'>('sales');
+  const [historyTypeFilter, setHistoryTypeFilter] = useState<'all' | 'sales' | 'expenses'>('all');
   const [historyEmpFilter, setHistoryEmpFilter] = useState<string>('all');
   const [customFrom, setCustomFrom] = useState(() => {
     const d = new Date();
@@ -363,10 +410,66 @@ export function PhoneSimulator({
     return storeSales;
   }, [activeStore, session, storeSales]);
 
+  const activeEmployeeId = session?.role === 'employee' ? session.employeeId : null;
+
+  const storeExpenses = useMemo(() => {
+    if (!activeStore) return [];
+    return expenses
+      .filter((e) => {
+        if (e.storeId !== activeStore.id) return false;
+        if (isEmployee) {
+          return e.employeeId === activeEmployeeId && e.category !== 'Personal';
+        }
+        return true;
+      })
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }, [activeEmployeeId, activeStore, expenses, isEmployee]);
+
+  const shiftExpenses = useMemo(() => {
+    if (!activeStore) return [];
+    if (session?.shiftId) {
+      return storeExpenses.filter((e) => e.shiftId === session.shiftId);
+    }
+    return storeExpenses;
+  }, [activeStore, session?.shiftId, storeExpenses]);
+
   const shiftTotal = useMemo(
     () => shiftSales.reduce((acc, s) => acc + s.amount, 0),
     [shiftSales]
   );
+
+  const shiftExpensesTotal = useMemo(
+    () => shiftExpenses.reduce((acc, e) => acc + e.amount, 0),
+    [shiftExpenses]
+  );
+
+  const shiftCashExpensesTotal = useMemo(
+    () =>
+      shiftExpenses
+        .filter((e) => e.paymentSource === 'caja')
+        .reduce((acc, e) => acc + e.amount, 0),
+    [shiftExpenses]
+  );
+
+  const shiftNetCash = useMemo(
+    () => Number((shiftTotal - shiftCashExpensesTotal).toFixed(2)),
+    [shiftCashExpensesTotal, shiftTotal]
+  );
+
+  const shiftTimeline = useMemo(() => {
+    const items: (
+      | { kind: 'sale'; createdAt: string; sale: SaleDoc }
+      | { kind: 'expense'; createdAt: string; expense: ExpenseDoc }
+    )[] = [
+      ...shiftSales.map((sale) => ({ kind: 'sale' as const, createdAt: sale.createdAt, sale })),
+      ...shiftExpenses.map((expense) => ({
+        kind: 'expense' as const,
+        createdAt: expense.createdAt,
+        expense,
+      })),
+    ];
+    return items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }, [shiftExpenses, shiftSales]);
 
   // Voice items NOT yet ordered into Products
   const pendingFromVoice = useMemo(() => {
@@ -446,10 +549,22 @@ export function PhoneSimulator({
     });
   }, [historyBounds, storeSales]);
 
+  const historyDateExpenses = useMemo(() => {
+    return storeExpenses.filter((e) => {
+      const ts = new Date(e.createdAt).getTime();
+      return ts >= historyBounds.start && ts <= historyBounds.end;
+    });
+  }, [historyBounds, storeExpenses]);
+
   const filteredHistorySales = useMemo(() => {
     if (historyEmpFilter === 'all') return historyDateSales;
     return historyDateSales.filter((s) => s.employeeName === historyEmpFilter);
   }, [historyDateSales, historyEmpFilter]);
+
+  const filteredHistoryExpenses = useMemo(() => {
+    if (historyEmpFilter === 'all') return historyDateExpenses;
+    return historyDateExpenses.filter((e) => e.employeeName === historyEmpFilter);
+  }, [historyDateExpenses, historyEmpFilter]);
 
   const filteredHistoryShifts = useMemo(() => {
     return storeShifts.filter((sh) => {
@@ -464,6 +579,38 @@ export function PhoneSimulator({
     () => filteredHistorySales.reduce((acc, s) => acc + s.amount, 0),
     [filteredHistorySales]
   );
+
+  const historyExpensesTotal = useMemo(
+    () => filteredHistoryExpenses.reduce((acc, e) => acc + e.amount, 0),
+    [filteredHistoryExpenses]
+  );
+
+  const historyNetBalance = useMemo(
+    () => Number((historyTotal - historyExpensesTotal).toFixed(2)),
+    [historyExpensesTotal, historyTotal]
+  );
+
+  const historyMovements = useMemo(() => {
+    const saleItems =
+      historyTypeFilter === 'expenses'
+        ? []
+        : filteredHistorySales.map((sale) => ({
+            kind: 'sale' as const,
+            id: sale.id,
+            createdAt: sale.createdAt,
+            sale,
+          }));
+    const expItems =
+      historyTypeFilter === 'sales'
+        ? []
+        : filteredHistoryExpenses.map((expense) => ({
+            kind: 'expense' as const,
+            id: expense.id,
+            createdAt: expense.createdAt,
+            expense,
+          }));
+    return [...saleItems, ...expItems].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }, [filteredHistoryExpenses, filteredHistorySales, historyTypeFilter]);
 
   const cashierSummary = useMemo(() => {
     const grandTotal = historyDateSales.reduce((acc, s) => acc + s.amount, 0);
@@ -542,6 +689,11 @@ export function PhoneSimulator({
           setLastCreatedNote(
             `Negocio ${res.store.code} creado (${formatPinHashPreview(res.store.pinHash)})`
           );
+          setWelcomeBanner(
+            res.welcomeEmailSent
+              ? `Correo de bienvenida enviado a ${selectedEmail.trim()}.`
+              : 'Negocio listo con acceso offline mediante PIN.'
+          );
           setOwnerPin('');
           setStoreName('');
         }
@@ -554,6 +706,7 @@ export function PhoneSimulator({
           setOwnerError(res.error ?? 'Credenciales incorrectas.');
         } else {
           setOwnerPin('');
+          setWelcomeBanner(null);
         }
       }
     } finally {
@@ -581,20 +734,35 @@ export function PhoneSimulator({
     }
   }
 
-  function loadForConfirmation(textToParse: string) {
+  function loadForConfirmation(textToParse: string, forcedMode?: 'sale' | 'expense') {
     const clean = textToParse.trim();
     if (!clean) return;
-    const parsed = parseVoiceSale(clean);
-    setPendingSale({
+    const parsed = parseVoiceMovement(clean);
+    const resolvedType =
+      forcedMode ?? (movementMode === 'expense' ? 'expense' : parsed?.type ?? 'sale');
+    const resolvedCategory =
+      parsed?.expenseCategory ?? inferExpenseCategory(clean);
+    const safeCategory: ExpenseCategory =
+      isEmployee && resolvedCategory === 'Personal' ? 'Otros' : resolvedCategory;
+
+    setMovementMode(resolvedType);
+    setPendingMovement({
+      type: resolvedType,
       rawText: clean,
       itemName: parsed ? parsed.itemName : clean,
       amountText: parsed ? parsed.amount.toFixed(2).replace(/\.00$/, '') : '',
       barcode: null,
       note: '',
+      category: safeCategory,
+      paymentSource: parsed?.paymentSource ?? 'caja',
     });
     setVoiceInput('');
     if (!parsed) {
-      setVoiceError('No detecté el monto exacto. Ingresa el precio abajo y pulsa Guardar venta.');
+      setVoiceError(
+        resolvedType === 'expense'
+          ? 'No detecté el monto exacto. Ingresa cuánto salió abajo y pulsa Guardar egreso.'
+          : 'No detecté el monto exacto. Ingresa el precio abajo y pulsa Guardar venta.'
+      );
     } else {
       setVoiceError(null);
     }
@@ -602,41 +770,96 @@ export function PhoneSimulator({
   }
 
   function loadSavedProductIntoReview(item: CatalogItemDoc) {
-    setPendingSale({
+    setMovementMode('sale');
+    setPendingMovement({
+      type: 'sale',
       rawText: `${rubric.labelCatalogSingular}: ${item.name}`,
       itemName: item.name,
       amountText: item.referencePrice.toFixed(2).replace(/\.00$/, ''),
       barcode: item.barcode || null,
       note: item.note ?? '',
+      category: 'Otros',
+      paymentSource: 'caja',
     });
     setQuickPickOpen(false);
     setQuickPickQuery('');
+    setScannerOpen(null);
+    setScannerCodeInput('');
     setVoiceError(null);
     setLastCreatedNote('Cargado desde tus guardados. Confirma para guardar.');
   }
 
-  function confirmPendingSale() {
-    if (!pendingSale) return;
-    const itemName = pendingSale.itemName.trim();
-    const amount = Number(pendingSale.amountText.trim().replace(',', '.'));
+  function handleSimulatedBarcodeScan(rawCode: string) {
+    const code = rawCode.trim();
+    if (!code) return;
+    if (scannerOpen === 'catalog') {
+      setBarcodeDraft(code);
+      setScannerOpen(null);
+      setScannerCodeInput('');
+      setLastCreatedNote(`Código capturado: ${code}`);
+      return;
+    }
+    const found = storeCatalog.find(
+      (c) => c.barcode.trim().toLowerCase() === code.toLowerCase()
+    );
+    if (found) {
+      loadSavedProductIntoReview(found);
+    } else {
+      setMovementMode('sale');
+      setPendingMovement({
+        type: 'sale',
+        rawText: `Escaneo: ${code}`,
+        itemName: '',
+        amountText: '',
+        barcode: code,
+        note: '',
+        category: 'Otros',
+        paymentSource: 'caja',
+      });
+      setScannerOpen(null);
+      setScannerCodeInput('');
+      setVoiceError('Código nuevo no encontrado en catálogo. Completa nombre y precio.');
+    }
+  }
+
+  function confirmPendingMovement() {
+    if (!pendingMovement) return;
+    const itemName = pendingMovement.itemName.trim();
+    const amount = Number(pendingMovement.amountText.trim().replace(',', '.'));
     if (!itemName) {
-      setVoiceError(`Ingresa el nombre de ${rubric.labelCatalogSingular.toLowerCase()}.`);
+      setVoiceError(
+        pendingMovement.type === 'expense'
+          ? 'Ingresa el concepto del egreso (ej. Compra de gaseosas).'
+          : `Ingresa el nombre de ${rubric.labelCatalogSingular.toLowerCase()}.`
+      );
       return;
     }
     if (!Number.isFinite(amount) || amount <= 0) {
       setVoiceError('Ingresa un monto válido mayor a 0.');
       return;
     }
-    onRecordSale({
-      rawVoiceText: pendingSale.rawText || `${itemName}, ${amount} soles`,
-      itemName,
-      amount,
-      barcode: pendingSale.barcode,
-      note: pendingSale.note,
-    });
-    setPendingSale(null);
+    if (pendingMovement.type === 'expense') {
+      onRecordExpense({
+        rawVoiceText: pendingMovement.rawText || `${itemName}, ${amount} soles`,
+        description: itemName,
+        amount,
+        category: pendingMovement.category,
+        paymentSource: pendingMovement.paymentSource,
+        note: pendingMovement.note,
+      });
+      setLastCreatedNote(`Egreso guardado: ${itemName} · -${formatSoles(amount)}`);
+    } else {
+      onRecordSale({
+        rawVoiceText: pendingMovement.rawText || `${itemName}, ${amount} soles`,
+        itemName,
+        amount,
+        barcode: pendingMovement.barcode,
+        note: pendingMovement.note,
+      });
+      setLastCreatedNote(`Guardado: ${itemName} · ${formatSoles(amount)}`);
+    }
+    setPendingMovement(null);
     setVoiceError(null);
-    setLastCreatedNote(`Guardado: ${itemName} · ${formatSoles(amount)}`);
   }
 
   function toggleSpeechCapture() {
@@ -745,11 +968,24 @@ export function PhoneSimulator({
       closedAt: new Date().toISOString(),
       totalSales: shiftTotal,
       saleCount: shiftSales.length,
-      topLines: shiftSales
-        .slice(0, 5)
-        .map((s) => `${s.itemName}: ${formatSoles(s.amount)}`),
+      totalExpenses: shiftExpensesTotal,
+      cashExpenses: shiftCashExpensesTotal,
+      expenseCount: shiftExpenses.length,
+      topLines: [
+        ...shiftSales.slice(0, 4).map((s) => `+ ${s.itemName}: ${formatSoles(s.amount)}`),
+        ...shiftExpenses.slice(0, 3).map((e) => `- Egreso ${e.description}: -${formatSoles(e.amount)}`),
+      ],
     });
-  }, [activeShift, activeStore, session, shiftSales, shiftTotal]);
+  }, [
+    activeShift,
+    activeStore,
+    session,
+    shiftCashExpensesTotal,
+    shiftExpenses,
+    shiftExpensesTotal,
+    shiftSales,
+    shiftTotal,
+  ]);
 
   const historyWhatsappText = useMemo(() => {
     if (!activeStore) return '';
@@ -759,13 +995,24 @@ export function PhoneSimulator({
     return [
       `*Reporte ${activeStore.name}* (${activeStore.code})`,
       `Periodo: ${historyBounds.label}`,
-      `Total vendido: ${formatSoles(historyTotal)}`,
-      `Ventas: ${filteredHistorySales.length} · Ticket prom: ${formatSoles(avg)}`,
+      `Ingresos (${filteredHistorySales.length}): ${formatSoles(historyTotal)} (prom. ${formatSoles(avg)})`,
+      `Egresos (${filteredHistoryExpenses.length}): -${formatSoles(historyExpensesTotal)}`,
+      `Balance neto: ${formatSoles(historyNetBalance)}`,
       historyEmpFilter !== 'all' ? `${rubric.labelStaff}: ${historyEmpFilter}` : '',
     ]
       .filter(Boolean)
       .join('\n');
-  }, [activeStore, filteredHistorySales.length, historyBounds.label, historyEmpFilter, historyTotal, rubric.labelStaff]);
+  }, [
+    activeStore,
+    filteredHistoryExpenses.length,
+    filteredHistorySales.length,
+    historyBounds.label,
+    historyEmpFilter,
+    historyExpensesTotal,
+    historyNetBalance,
+    historyTotal,
+    rubric.labelStaff,
+  ]);
 
   const activeEmployees = useMemo(
     () => employees.filter((e) => e.active),
@@ -1056,19 +1303,49 @@ export function PhoneSimulator({
                   )}
 
                   <div>
-                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                      PIN de negocio (4 a 6 dígitos)
-                    </label>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-[11px] font-medium text-slate-600">
+                        PIN de negocio (4 a 6 dígitos)
+                      </label>
+                      {ownerMode === 'login' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPinResetEmail(selectedEmail.trim());
+                            setPinResetFeedback(null);
+                            setPinResetOpen(true);
+                          }}
+                          className="text-[11px] font-semibold hover:underline flex items-center gap-1"
+                          style={{ color: registerRubric.accentHex }}
+                        >
+                          <KeyRound className="w-3 h-3" />
+                          ¿Olvidaste tu PIN?
+                        </button>
+                      )}
+                    </div>
                     <input
                       type="password"
                       inputMode="numeric"
                       maxLength={6}
                       value={ownerPin}
                       onChange={(e) => setOwnerPin(e.target.value.replace(/\D/g, ''))}
-                      placeholder={ownerMode === 'login' ? 'Demo: 1234' : 'Ej. 4580'}
+                      placeholder={ownerMode === 'login' ? 'Tu PIN de 4-6 dígitos' : 'Ej. 4580'}
                       className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 font-mono tracking-widest focus:outline-none"
                     />
                   </div>
+
+                  {ownerMode === 'login' && (
+                    <div className="text-[10.5px] text-slate-500 bg-slate-50 border border-slate-200/70 rounded-lg px-2.5 py-1.5">
+                      También puedes ingresar <strong>sin internet</strong> usando el PIN guardado en este teléfono.
+                    </div>
+                  )}
+
+                  {welcomeBanner && (
+                    <div className="text-[11px] text-[#0B6549] bg-[#ECF7F3] border border-emerald-200 rounded-lg px-3 py-2 flex items-center gap-1.5">
+                      <Mail className="w-3.5 h-3.5 shrink-0" />
+                      <span>{welcomeBanner}</span>
+                    </div>
+                  )}
 
                   {ownerError && (
                     <p className="text-xs text-[#B91C1C] bg-red-50 border border-red-100 rounded-lg px-3 py-2">
@@ -1094,6 +1371,84 @@ export function PhoneSimulator({
                     </button>
                   </div>
                 </form>
+
+                {/* PIN Recovery Sheet ("¿Olvidaste tu PIN?") */}
+                {pinResetOpen && (
+                  <div className="absolute inset-0 bg-slate-900/50 flex items-center justify-center p-4 z-30">
+                    <div className="w-full bg-white rounded-2xl p-4 space-y-3 shadow-2xl">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                          <KeyRound className="w-4 h-4 text-[#0E7C5B]" />
+                          Recuperar PIN por correo
+                        </h3>
+                        <button
+                          type="button"
+                          onClick={() => setPinResetOpen(false)}
+                          className="p-1 text-slate-500"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-slate-600 leading-relaxed">
+                        Te enviaremos un enlace oficial de recuperación a tu correo. En ese enlace define un nuevo <strong>PIN de exactamente 6 dígitos</strong> para que la app lo sincronice automáticamente al entrar.
+                      </p>
+                      <input
+                        type="email"
+                        value={pinResetEmail}
+                        onChange={(e) => setPinResetEmail(e.target.value)}
+                        placeholder="tunegocio@gmail.com"
+                        className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-none"
+                      />
+                      {pinResetFeedback && (
+                        <div
+                          className={`rounded-lg px-2.5 py-2 text-[11px] ${
+                            pinResetFeedback.type === 'ok'
+                              ? 'bg-[#ECF7F3] text-[#0B6549]'
+                              : 'bg-red-50 text-[#B91C1C]'
+                          }`}
+                        >
+                          {pinResetFeedback.text}
+                        </div>
+                      )}
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          disabled={pinResetBusy}
+                          onClick={async () => {
+                            setPinResetBusy(true);
+                            setPinResetFeedback(null);
+                            try {
+                              const res = await onSendPinReset(pinResetEmail);
+                              if (res.ok) {
+                                setPinResetFeedback({
+                                  type: 'ok',
+                                  text: res.message ?? 'Enlace enviado a tu correo.',
+                                });
+                              } else {
+                                setPinResetFeedback({
+                                  type: 'error',
+                                  text: res.error ?? 'No se pudo enviar el correo.',
+                                });
+                              }
+                            } finally {
+                              setPinResetBusy(false);
+                            }
+                          }}
+                          className="flex-1 py-2 rounded-xl bg-[#0E7C5B] hover:bg-[#0B6549] disabled:opacity-50 text-white text-xs font-semibold"
+                        >
+                          {pinResetBusy ? 'Enviando...' : 'Enviar enlace'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPinResetOpen(false)}
+                          className="px-3 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs"
+                        >
+                          Cerrar
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 {/* Simulated Google account quick-pick sheet */}
                 {pickerOpen && (
@@ -1179,7 +1534,7 @@ export function PhoneSimulator({
                 <div className="rounded-2xl p-4 text-white bg-gradient-to-r from-[#3B5BFF] to-[#0E7C5B] shadow-md">
                   <h2 className="text-lg font-bold">Ingreso de colaborador</h2>
                   <p className="text-[11px] text-white/85 mt-0.5">
-                    Usa el código de tienda, tu nombre y tu PIN asignado.
+                    Usa el código de tienda, tu nombre y tu PIN. También entra sin señal si ya iniciaste antes aquí.
                   </p>
                 </div>
 
@@ -1314,9 +1669,9 @@ export function PhoneSimulator({
               </div>
             )}
 
-            {/* 5. PHASE 1: CAJA (Big mic circle + quick product picker + verification + mandatory WA close) */}
+            {/* 5. PHASE 1: CAJA (Voice Ingreso/Egreso + Camera Scan + Quick Picker + WA Close) */}
             {screen === 'shift_pos' && activeStore && (
-              <div className="flex-1 flex flex-col bg-[#F3F6FB]">
+              <div className="flex-1 flex flex-col bg-[#F3F6FB] relative">
                 {/* Colorful Balance Hero Banner */}
                 <div
                   className="mx-3 mt-2.5 rounded-2xl p-3.5 text-white shadow-md"
@@ -1326,96 +1681,216 @@ export function PhoneSimulator({
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="text-sm font-bold truncate">{activeStore.name}</div>
+                      <div className="text-sm font-bold truncate flex items-center gap-1.5">
+                        <span className="truncate">{activeStore.name}</span>
+                        {pendingSyncCount > 0 && (
+                          <span className="text-[9.5px] font-mono bg-amber-400/25 text-amber-100 px-1.5 py-0.5 rounded shrink-0">
+                            {pendingSyncCount} pend.
+                          </span>
+                        )}
+                      </div>
                       <div className="text-[11px] text-white/85 flex items-center gap-1.5 truncate">
                         <span>{rubric.labelStaff}: {session?.displayName ?? 'Dueño'}</span>
                         <span aria-hidden="true">·</span>
-                        <span className="tabular-nums">{shiftSales.length} ventas</span>
+                        <span className="tabular-nums">
+                          {shiftSales.length} ing. / {shiftExpenses.length} egr.
+                        </span>
                       </div>
                     </div>
-                    <button
-                      onClick={() => setQuickPickOpen(true)}
-                      className="px-2.5 py-1.5 text-[11px] font-semibold rounded-xl whitespace-nowrap shrink-0 flex items-center gap-1 bg-white/15 hover:bg-white/25 text-white border border-white/25"
-                    >
-                      <Package className="w-3.5 h-3.5" />
-                      {rubric.labelCatalog}
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setScannerCodeInput('');
+                          setScannerOpen('pos');
+                        }}
+                        aria-label="Escanear código"
+                        className="p-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white border border-white/25"
+                        title="Escanear QR / Barras"
+                      >
+                        <ScanLine className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setQuickPickOpen(true)}
+                        className="px-2 py-1.5 text-[11px] font-semibold rounded-xl whitespace-nowrap flex items-center gap-1 bg-white/15 hover:bg-white/25 text-white border border-white/25"
+                      >
+                        <Package className="w-3.5 h-3.5" />
+                        {rubric.labelCatalog}
+                      </button>
+                    </div>
                   </div>
                   <div className="mt-2 flex items-baseline justify-between">
-                    <div className="text-3xl font-bold font-mono tracking-tight tabular-nums">
-                      {formatSoles(shiftTotal)}
+                    <div>
+                      <div className="text-[10px] uppercase tracking-wider text-white/75">
+                        Efectivo neto en caja
+                      </div>
+                      <div className="text-2xl font-bold font-mono tracking-tight tabular-nums">
+                        {formatSoles(shiftNetCash)}
+                      </div>
                     </div>
-                    <span className="text-[10.5px] text-white/80 flex items-center gap-1">
-                      <Clock className="w-3 h-3" />
-                      {activeShift
-                        ? new Date(activeShift.openedAt).toLocaleTimeString('es-PE', {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })
-                        : 'Hoy'}
-                    </span>
+                    <div className="text-right text-[10.5px] text-white/90 tabular-nums space-y-0.5">
+                      <div>Ingresos: +{formatSoles(shiftTotal)}</div>
+                      {shiftExpensesTotal > 0 && (
+                        <div className="text-amber-200">
+                          Egresos caja: -{formatSoles(shiftCashExpensesTotal)}
+                        </div>
+                      )}
+                      <div className="text-white/75 flex items-center justify-end gap-1">
+                        <Clock className="w-3 h-3" />
+                        {activeShift
+                          ? new Date(activeShift.openedAt).toLocaleTimeString('es-PE', {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })
+                          : 'Hoy'}
+                      </div>
+                    </div>
                   </div>
                 </div>
 
-                {/* Big Circular Mic Button + Verification Card */}
-                <div className="px-4 pt-3 pb-2.5 space-y-2">
+                {/* Movement Toggle + Circular Mic Button + Verification Card */}
+                <div className="px-4 pt-2.5 pb-2 space-y-2">
+                  {/* Ingreso vs Egreso segmented bar */}
+                  <div className="grid grid-cols-2 gap-1 p-1 bg-white border border-slate-200 rounded-xl">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMovementMode('sale');
+                        setPendingMovement((prev) =>
+                          prev ? { ...prev, type: 'sale' } : null
+                        );
+                      }}
+                      className={`py-1.5 text-[11px] font-semibold rounded-lg transition-colors ${
+                        movementMode === 'sale'
+                          ? 'text-white shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                      style={movementMode === 'sale' ? { backgroundColor: accent } : undefined}
+                    >
+                      + Venta (Ingreso)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMovementMode('expense');
+                        setPendingMovement((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                type: 'expense',
+                                category:
+                                  isEmployee && prev.category === 'Personal'
+                                    ? 'Otros'
+                                    : prev.category,
+                              }
+                            : null
+                        );
+                      }}
+                      className={`py-1.5 text-[11px] font-semibold rounded-lg transition-colors flex items-center justify-center gap-1 ${
+                        movementMode === 'expense'
+                          ? 'bg-amber-600 text-white shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <ArrowDownCircle className="w-3.5 h-3.5" />
+                      - Egreso (Gasto)
+                    </button>
+                  </div>
+
                   {/* Large circular mic button with soft tonal halo */}
-                  <div className="flex flex-col items-center gap-1.5">
+                  <div className="flex flex-col items-center gap-1">
                     <div
-                      className="p-2 rounded-full transition-colors"
+                      className="p-1.5 rounded-full transition-colors"
                       style={{
-                        backgroundColor: isListening ? '#FEE2E2' : soft,
+                        backgroundColor: isListening
+                          ? '#FEE2E2'
+                          : movementMode === 'expense'
+                          ? '#FEF3C7'
+                          : soft,
                       }}
                     >
                       <button
                         type="button"
                         onClick={toggleSpeechCapture}
-                        aria-label={isListening ? 'Detener micrófono' : 'Dictar venta por voz'}
-                        className="w-[70px] h-[70px] rounded-full flex items-center justify-center shadow-lg text-white transition-transform active:scale-95"
+                        aria-label={isListening ? 'Detener micrófono' : 'Dictar por voz'}
+                        className="w-[62px] h-[62px] rounded-full flex items-center justify-center shadow-lg text-white transition-transform active:scale-95"
                         style={{
-                          backgroundColor: isListening ? '#B91C1C' : accent,
+                          backgroundColor: isListening
+                            ? '#B91C1C'
+                            : movementMode === 'expense'
+                            ? '#D97706'
+                            : accent,
                         }}
                       >
-                        {isListening ? <MicOff className="w-7 h-7" /> : <Mic className="w-7 h-7" />}
+                        {isListening ? <MicOff className="w-6 h-6" /> : <Mic className="w-6 h-6" />}
                       </button>
                     </div>
                     <p
-                      className="text-[11px] font-medium text-center truncate max-w-full px-2.5 py-0.5 rounded-lg"
-                      style={{ backgroundColor: soft, color: accent }}
+                      className="text-[10.5px] font-medium text-center truncate max-w-full px-2.5 py-0.5 rounded-lg"
+                      style={
+                        movementMode === 'expense'
+                          ? { backgroundColor: '#FEF3C7', color: '#B45309' }
+                          : { backgroundColor: soft, color: accent }
+                      }
                     >
                       {isListening
                         ? 'Escuchando… habla claro'
+                        : movementMode === 'expense'
+                        ? 'Dicta egreso (ej. "Compra de gaseosas 200 soles")'
                         : `Toca para dictar (ej. "${rubric.voiceExamples[0]}")`}
                     </p>
                   </div>
 
                   {/* Verification card BEFORE saving */}
-                  {pendingSale ? (
+                  {pendingMovement ? (
                     <div
                       className="rounded-xl border p-2.5 space-y-2"
-                      style={{ backgroundColor: soft, borderColor: `${accent}40` }}
+                      style={
+                        pendingMovement.type === 'expense'
+                          ? { backgroundColor: '#FFFBEB', borderColor: '#F59E0B66' }
+                          : { backgroundColor: soft, borderColor: `${accent}40` }
+                      }
                     >
-                      <div className="text-[11px] font-bold" style={{ color: accent }}>
-                        Verifica antes de guardar
+                      <div
+                        className="text-[11px] font-bold flex items-center justify-between"
+                        style={{
+                          color: pendingMovement.type === 'expense' ? '#B45309' : accent,
+                        }}
+                      >
+                        <span>
+                          {pendingMovement.type === 'expense'
+                            ? 'Confirmar Egreso'
+                            : 'Verifica antes de guardar'}
+                        </span>
+                        {pendingMovement.barcode && (
+                          <span className="font-mono text-[10px] opacity-80">
+                            {pendingMovement.barcode}
+                          </span>
+                        )}
                       </div>
                       <div className="flex gap-2">
                         <input
                           type="text"
-                          value={pendingSale.itemName}
+                          value={pendingMovement.itemName}
                           onChange={(e) =>
-                            setPendingSale((prev) =>
+                            setPendingMovement((prev) =>
                               prev ? { ...prev, itemName: e.target.value } : prev
                             )
                           }
-                          placeholder={rubric.labelCatalogSingular}
+                          placeholder={
+                            pendingMovement.type === 'expense'
+                              ? 'Concepto (ej. Compra gaseosas)'
+                              : rubric.labelCatalogSingular
+                          }
                           className="flex-[1.5] min-w-0 px-2.5 py-1.5 text-xs bg-white rounded-lg border border-slate-200 focus:outline-none"
                         />
                         <input
                           type="text"
                           inputMode="decimal"
-                          value={pendingSale.amountText}
+                          value={pendingMovement.amountText}
                           onChange={(e) =>
-                            setPendingSale((prev) =>
+                            setPendingMovement((prev) =>
                               prev ? { ...prev, amountText: e.target.value } : prev
                             )
                           }
@@ -1423,31 +1898,100 @@ export function PhoneSimulator({
                           className="w-20 px-2.5 py-1.5 text-xs font-mono bg-white rounded-lg border border-slate-200 focus:outline-none tabular-nums"
                         />
                       </div>
+
+                      {pendingMovement.type === 'expense' && (
+                        <div className="space-y-1.5">
+                          <div className="flex flex-wrap gap-1">
+                            {(
+                              (isOwner
+                                ? ['Mercadería', 'Personal', 'Servicios', 'Otros']
+                                : ['Mercadería', 'Servicios', 'Otros']) as ExpenseCategory[]
+                            ).map((cat) => (
+                              <button
+                                key={cat}
+                                type="button"
+                                onClick={() =>
+                                  setPendingMovement((prev) =>
+                                    prev ? { ...prev, category: cat } : prev
+                                  )
+                                }
+                                className={`px-2 py-1 text-[10px] font-medium rounded-md border ${
+                                  pendingMovement.category === cat
+                                    ? 'bg-amber-600 text-white border-amber-600'
+                                    : 'bg-white text-slate-700 border-slate-200'
+                                }`}
+                              >
+                                {cat}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="grid grid-cols-2 gap-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPendingMovement((prev) =>
+                                  prev ? { ...prev, paymentSource: 'caja' } : prev
+                                )
+                              }
+                              className={`py-1 text-[10px] font-medium rounded-md border ${
+                                pendingMovement.paymentSource === 'caja'
+                                  ? 'bg-slate-900 text-white border-slate-900'
+                                  : 'bg-white text-slate-600 border-slate-200'
+                              }`}
+                            >
+                              Sale de caja
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPendingMovement((prev) =>
+                                  prev ? { ...prev, paymentSource: 'externo' } : prev
+                                )
+                              }
+                              className={`py-1 text-[10px] font-medium rounded-md border ${
+                                pendingMovement.paymentSource === 'externo'
+                                  ? 'bg-slate-900 text-white border-slate-900'
+                                  : 'bg-white text-slate-600 border-slate-200'
+                              }`}
+                            >
+                              Pago externo
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
                       <input
                         type="text"
-                        value={pendingSale.note}
+                        value={pendingMovement.note}
                         onChange={(e) =>
-                          setPendingSale((prev) =>
+                          setPendingMovement((prev) =>
                             prev ? { ...prev, note: e.target.value } : prev
                           )
                         }
-                        placeholder={`${rubric.labelNote} (opcional)`}
+                        placeholder={
+                          pendingMovement.type === 'expense'
+                            ? 'Comprobante o nota (opcional)'
+                            : `${rubric.labelNote} (opcional)`
+                        }
                         className="w-full px-2.5 py-1.5 text-[11px] bg-white rounded-lg border border-slate-200 focus:outline-none"
                       />
                       <div className="flex gap-2">
                         <button
                           type="button"
-                          onClick={confirmPendingSale}
+                          onClick={confirmPendingMovement}
                           className="flex-1 py-2 text-xs font-semibold rounded-lg text-white flex items-center justify-center gap-1.5"
-                          style={{ backgroundColor: accent }}
+                          style={{
+                            backgroundColor:
+                              pendingMovement.type === 'expense' ? '#D97706' : accent,
+                          }}
                         >
                           <Check className="w-3.5 h-3.5" />
-                          Guardar venta
+                          {pendingMovement.type === 'expense' ? 'Guardar egreso' : 'Guardar venta'}
                         </button>
                         <button
                           type="button"
                           onClick={() => {
-                            setPendingSale(null);
+                            setPendingMovement(null);
                             setVoiceError(null);
                           }}
                           className="px-3 py-2 text-xs font-medium rounded-lg bg-white border border-slate-200 text-slate-700"
@@ -1457,7 +2001,7 @@ export function PhoneSimulator({
                       </div>
                     </div>
                   ) : (
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5">
                       <input
                         type="text"
                         value={voiceInput}
@@ -1468,14 +2012,18 @@ export function PhoneSimulator({
                             loadForConfirmation(voiceInput);
                           }
                         }}
-                        placeholder={`Escribe o elige de ${rubric.labelCatalog.toLowerCase()}`}
-                        className="flex-1 min-w-0 px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-none"
+                        placeholder={
+                          movementMode === 'expense'
+                            ? 'Ej. Pago gaseosas 200 soles'
+                            : `Escribe o escanea ${rubric.labelCatalogSingular.toLowerCase()}`
+                        }
+                        className="flex-1 min-w-0 px-3 py-2 text-xs rounded-xl border border-slate-200 bg-white focus:outline-none"
                       />
                       <button
                         type="button"
                         onClick={() => loadForConfirmation(voiceInput)}
                         disabled={!voiceInput.trim()}
-                        className="px-3 py-2 text-xs font-semibold rounded-xl border border-slate-200 text-slate-800 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap shrink-0"
+                        className="px-2.5 py-2 text-xs font-semibold rounded-xl border border-slate-200 bg-white text-slate-800 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap shrink-0"
                       >
                         Revisar
                       </button>
@@ -1495,49 +2043,96 @@ export function PhoneSimulator({
                   )}
                 </div>
 
-                {/* Sales List */}
-                <div className="flex-1 overflow-y-auto slim-scroll px-4 py-2.5 space-y-1.5">
-                  {shiftSales.length === 0 ? (
+                {/* Combined Sales & Expenses Timeline */}
+                <div className="flex-1 overflow-y-auto slim-scroll px-4 py-2 space-y-1.5">
+                  {shiftTimeline.length === 0 ? (
                     <div className="py-5 text-center text-xs text-slate-500">
-                      Aún no hay ventas guardadas en este turno.
+                      Aún no hay movimientos guardados en este turno.
                     </div>
                   ) : (
-                    shiftSales.map((sale) => (
-                      <div
-                        key={sale.id}
-                        className="bg-white border border-slate-200/80 rounded-xl px-3 py-2 flex items-center justify-between gap-2"
-                      >
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-slate-900 truncate">
-                            {sale.itemName}
-                            {sale.note ? (
-                              <span className="font-normal text-slate-500"> · {sale.note}</span>
-                            ) : null}
+                    shiftTimeline.map((entry) =>
+                      entry.kind === 'sale' ? (
+                        <div
+                          key={entry.sale.id}
+                          className="bg-white border border-slate-200/80 rounded-xl px-3 py-2 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-slate-900 truncate flex items-center gap-1.5">
+                              <span className="truncate">{entry.sale.itemName}</span>
+                              {entry.sale.pendingSync && (
+                                <span className="text-[9px] font-mono bg-amber-100 text-amber-800 px-1 rounded">
+                                  Offline
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10.5px] text-slate-500 truncate">
+                              &ldquo;{entry.sale.rawVoiceText}&rdquo; ·{' '}
+                              {new Date(entry.sale.createdAt).toLocaleTimeString('es-PE', {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </div>
                           </div>
-                          <div className="text-[10.5px] text-slate-500 truncate">
-                            &ldquo;{sale.rawVoiceText}&rdquo; ·{' '}
-                            {new Date(sale.createdAt).toLocaleTimeString('es-PE', {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })}
+                          <div className="text-xs font-mono font-semibold text-[#0E7C5B] tabular-nums shrink-0">
+                            +{formatSoles(entry.sale.amount)}
                           </div>
                         </div>
-                        <div className="text-xs font-mono font-semibold text-slate-900 tabular-nums shrink-0">
-                          {formatSoles(sale.amount)}
+                      ) : (
+                        <div
+                          key={entry.expense.id}
+                          className="bg-amber-50/70 border border-amber-200/80 rounded-xl px-3 py-2 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-slate-900 truncate flex items-center gap-1.5">
+                              <span className="truncate">{entry.expense.description}</span>
+                              <span className="text-[9.5px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-medium shrink-0">
+                                {entry.expense.category}
+                              </span>
+                            </div>
+                            <div className="text-[10.5px] text-slate-500 truncate">
+                              {entry.expense.paymentSource === 'caja' ? 'Caja' : 'Externo'} ·{' '}
+                              {new Date(entry.expense.createdAt).toLocaleTimeString('es-PE', {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <div className="text-xs font-mono font-semibold text-[#B91C1C] tabular-nums">
+                              -{formatSoles(entry.expense.amount)}
+                            </div>
+                            {isOwner && (
+                              <button
+                                type="button"
+                                onClick={() => onDeleteExpense(entry.expense.id)}
+                                aria-label="Eliminar egreso"
+                                className="p-1 text-slate-400 hover:text-[#B91C1C]"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                    ))
+                      )
+                    )
                   )}
                 </div>
 
-                {/* Quick sample phrases + shift close */}
+                {/* Quick sample phrases + shift close + quick cashier lock */}
                 <div className="p-3 bg-white border-t border-slate-200 space-y-2">
                   <div className="flex gap-1.5 overflow-x-auto pb-0.5">
-                    {rubric.voiceExamples.map((phrase) => (
+                    {(movementMode === 'expense'
+                      ? [
+                          'Compra de mercadería 500 soles',
+                          'Pago de gaseosas 200 soles',
+                          ...(isOwner ? ['Pago de personal 1200 soles'] : []),
+                        ]
+                      : rubric.voiceExamples
+                    ).map((phrase) => (
                       <button
                         key={phrase}
                         type="button"
-                        onClick={() => loadForConfirmation(phrase)}
+                        onClick={() => loadForConfirmation(phrase, movementMode)}
                         className="px-2.5 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-[11px] text-slate-700 whitespace-nowrap shrink-0"
                       >
                         + {phrase}
@@ -1545,7 +2140,6 @@ export function PhoneSimulator({
                     ))}
                   </div>
 
-                  {/* Collaborator CANNOT log out without WhatsApp summary (anti-lockout requires owner PIN) */}
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
@@ -1556,6 +2150,17 @@ export function PhoneSimulator({
                         ? 'Cerrar turno y enviar por WhatsApp'
                         : 'Cerrar turno y WhatsApp'}
                     </button>
+                    {isOwner && (
+                      <button
+                        type="button"
+                        onClick={onLockCashier}
+                        aria-label="Bloquear caja o cambiar cajero"
+                        title="Bloquear caja (mantiene PIN offline)"
+                        className="p-2.5 rounded-xl border border-slate-200 text-slate-600 hover:text-slate-900"
+                      >
+                        <Lock className="w-4 h-4" />
+                      </button>
+                    )}
                     {isOwner && (
                       <button
                         type="button"
@@ -1742,38 +2347,57 @@ export function PhoneSimulator({
               </div>
             )}
 
-            {/* 6. PRODUCTS / PRENDAS / SERVICIOS / CARTA (Progressive Stock + Role Gating) */}
+            {/* 6. PRODUCTS / BODEGA QR + BARCODE SCANNER + PRINTABLE PDF */}
             {screen === 'catalog_cleanup' && activeStore && (
-              <div className="flex-1 flex flex-col bg-[#F8FAFC]">
-                <div className="px-4 py-3 bg-white border-b border-slate-200 flex items-center justify-between">
-                  <div>
-                    <div className="text-sm font-bold text-slate-900">{rubric.labelCatalog}</div>
-                    <div className="text-[10.5px] text-slate-500">
+              <div className="flex-1 flex flex-col bg-[#F8FAFC] relative">
+                <div className="px-4 py-3 bg-white border-b border-slate-200 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-sm font-bold text-slate-900 truncate">{rubric.labelCatalog}</div>
+                    <div className="text-[10.5px] text-slate-500 truncate">
                       {isOwner
                         ? `${storeCatalog.length} guardados · ${pendingFromVoice.length} por ordenar`
                         : `${storeCatalog.length} disponibles · Solo lectura`}
                     </div>
                   </div>
-                  {isOwner && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingItemKey(null);
-                        setNewProductOpen((v) => !v);
-                        setStructuredNameDraft('');
-                        setPriceDraft('');
-                        setBarcodeDraft('');
-                        setNoteDraft('');
-                        setPhotoDraft('');
-                        setTrackStockDraft(rubric.defaultTrackStock);
-                        setStockDraft('5');
-                      }}
-                      className="px-2.5 py-1.5 text-[11px] font-semibold rounded-lg text-white"
-                      style={{ backgroundColor: accent }}
-                    >
-                      + Nuevo
-                    </button>
-                  )}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {storeCatalog.some((c) => Boolean(c.barcode)) && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          exportQrLabelsPdf({
+                            storeName: activeStore.name,
+                            storeCode: activeStore.code,
+                            items: storeCatalog,
+                          })
+                        }
+                        className="px-2 py-1.5 text-[10.5px] font-medium rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 flex items-center gap-1"
+                        title="Descargar hoja A4 con etiquetas QR"
+                      >
+                        <QrCode className="w-3 h-3" />
+                        PDF QR
+                      </button>
+                    )}
+                    {isOwner && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingItemKey(null);
+                          setNewProductOpen((v) => !v);
+                          setStructuredNameDraft('');
+                          setPriceDraft('');
+                          setBarcodeDraft('');
+                          setNoteDraft('');
+                          setPhotoDraft('');
+                          setTrackStockDraft(rubric.defaultTrackStock);
+                          setStockDraft('5');
+                        }}
+                        className="px-2.5 py-1.5 text-[11px] font-semibold rounded-lg text-white"
+                        style={{ backgroundColor: accent }}
+                      >
+                        + Nuevo
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <div className="px-4 py-2 bg-white border-b border-slate-100 space-y-2">
@@ -1861,13 +2485,52 @@ export function PhoneSimulator({
                         placeholder={`${rubric.labelNote} (opcional)`}
                         className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-200"
                       />
-                      <input
-                        type="text"
-                        value={barcodeDraft}
-                        onChange={(e) => setBarcodeDraft(e.target.value)}
-                        placeholder="Código de barras / QR (opcional)"
-                        className="w-full px-2.5 py-1.5 text-xs font-mono rounded-lg border border-slate-200"
-                      />
+                      <div className="space-y-1.5">
+                        <div className="flex gap-1.5">
+                          <input
+                            type="text"
+                            value={barcodeDraft}
+                            onChange={(e) => setBarcodeDraft(e.target.value)}
+                            placeholder="Código de barra / QR propio"
+                            className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono rounded-lg border border-slate-200"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setScannerCodeInput('');
+                              setScannerOpen('catalog');
+                            }}
+                            className="px-2 py-1.5 text-[10.5px] font-medium rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 flex items-center gap-1 shrink-0"
+                            title="Escanear código con cámara"
+                          >
+                            <ScanLine className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setBarcodeDraft(
+                                generateInternalBodegaCode(
+                                  structuredNameDraft,
+                                  storeCatalog.map((c) => c.barcode)
+                                )
+                              )
+                            }
+                            className="px-2 py-1.5 text-[10.5px] font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800 flex items-center gap-1 shrink-0"
+                          >
+                            <QrCode className="w-3 h-3" />
+                            Generar QR
+                          </button>
+                        </div>
+                        {barcodeDraft.trim() && (
+                          <div className="flex justify-center pt-1">
+                            {isInternalQrCode(barcodeDraft) ? (
+                              <QrCodeSvg code={barcodeDraft} size={76} />
+                            ) : (
+                              <BarcodeSvg code={barcodeDraft} height={24} />
+                            )}
+                          </div>
+                        )}
+                      </div>
                       <div className="flex items-center justify-between gap-2 text-[11px] text-slate-700">
                         <label className="flex items-center gap-1.5">
                           <input
@@ -2108,7 +2771,11 @@ export function PhoneSimulator({
 
                             {item.barcode && (
                               <div className="flex justify-center">
-                                <BarcodeSvg code={item.barcode} height={24} />
+                                {isInternalQrCode(item.barcode) ? (
+                                  <QrCodeSvg code={item.barcode} size={78} />
+                                ) : (
+                                  <BarcodeSvg code={item.barcode} height={24} />
+                                )}
                               </div>
                             )}
 
@@ -2236,13 +2903,52 @@ export function PhoneSimulator({
                                   placeholder={rubric.labelNote}
                                   className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-200"
                                 />
-                                <input
-                                  type="text"
-                                  value={barcodeDraft}
-                                  onChange={(e) => setBarcodeDraft(e.target.value)}
-                                  placeholder="Código de barras / QR (opcional)"
-                                  className="w-full px-2.5 py-1.5 text-xs font-mono rounded-lg border border-slate-200"
-                                />
+                                <div className="space-y-1.5">
+                                  <div className="flex gap-1.5">
+                                    <input
+                                      type="text"
+                                      value={barcodeDraft}
+                                      onChange={(e) => setBarcodeDraft(e.target.value)}
+                                      placeholder="Código de barras / QR"
+                                      className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono rounded-lg border border-slate-200"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setScannerCodeInput('');
+                                        setScannerOpen('catalog');
+                                      }}
+                                      className="px-2 py-1.5 text-[10.5px] font-medium rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 shrink-0"
+                                      title="Escanear con cámara"
+                                    >
+                                      <ScanLine className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setBarcodeDraft(
+                                          generateInternalBodegaCode(
+                                            structuredNameDraft,
+                                            storeCatalog.map((c) => c.barcode)
+                                          )
+                                        )
+                                      }
+                                      className="px-2 py-1.5 text-[10.5px] font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800 flex items-center gap-1 shrink-0"
+                                    >
+                                      <QrCode className="w-3 h-3" />
+                                      Generar QR
+                                    </button>
+                                  </div>
+                                  {barcodeDraft.trim() && (
+                                    <div className="flex justify-center pt-1">
+                                      {isInternalQrCode(barcodeDraft) ? (
+                                        <QrCodeSvg code={barcodeDraft} size={74} />
+                                      ) : (
+                                        <BarcodeSvg code={barcodeDraft} height={24} />
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
                                 <div className="flex items-center justify-between text-[11px]">
                                   <label className="flex items-center gap-1.5 text-slate-700">
                                     <input
@@ -2334,6 +3040,7 @@ export function PhoneSimulator({
                           staffLabel: staffShortLabel,
                           staffFilterLabel: historyEmpFilter === 'all' ? 'Todos' : historyEmpFilter,
                           sales: filteredHistorySales,
+                          expenses: filteredHistoryExpenses,
                           cashierSummary,
                         })
                       }
@@ -2353,6 +3060,7 @@ export function PhoneSimulator({
                           staffLabel: staffShortLabel,
                           staffFilterLabel: historyEmpFilter === 'all' ? 'Todos' : historyEmpFilter,
                           sales: filteredHistorySales,
+                          expenses: filteredHistoryExpenses,
                           cashierSummary,
                         })
                       }
@@ -2440,28 +3148,28 @@ export function PhoneSimulator({
                     </select>
                   )}
 
-                  {/* Summary KPIs */}
+                  {/* Summary KPIs: Ingresos vs Egresos vs Balance Neto */}
                   <div className="grid grid-cols-3 gap-2 pt-1">
                     <div className="rounded-lg p-2" style={{ backgroundColor: soft }}>
-                      <div className="text-[10px] text-slate-600">Total</div>
+                      <div className="text-[10px] text-slate-600">
+                        Ingresos ({filteredHistorySales.length})
+                      </div>
                       <div className="text-xs font-bold font-mono tabular-nums" style={{ color: accent }}>
                         {formatSoles(historyTotal)}
                       </div>
                     </div>
-                    <div className="rounded-lg bg-slate-50 p-2">
-                      <div className="text-[10px] text-slate-500">Ventas</div>
-                      <div className="text-xs font-bold font-mono text-slate-900 tabular-nums">
-                        {filteredHistorySales.length}
+                    <div className="rounded-lg bg-amber-50 p-2">
+                      <div className="text-[10px] text-amber-800">
+                        Egresos ({filteredHistoryExpenses.length})
+                      </div>
+                      <div className="text-xs font-bold font-mono text-[#B91C1C] tabular-nums">
+                        -{formatSoles(historyExpensesTotal)}
                       </div>
                     </div>
-                    <div className="rounded-lg bg-slate-50 p-2">
-                      <div className="text-[10px] text-slate-500">Prom.</div>
-                      <div className="text-xs font-bold font-mono text-slate-900 tabular-nums">
-                        {formatSoles(
-                          filteredHistorySales.length
-                            ? historyTotal / filteredHistorySales.length
-                            : 0
-                        )}
+                    <div className="rounded-lg bg-slate-900 p-2 text-white">
+                      <div className="text-[10px] text-slate-300">Balance neto</div>
+                      <div className="text-xs font-bold font-mono tabular-nums">
+                        {formatSoles(historyNetBalance)}
                       </div>
                     </div>
                   </div>
@@ -2475,7 +3183,7 @@ export function PhoneSimulator({
                         historyView === 'sales' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
                       }`}
                     >
-                      Ventas ({filteredHistorySales.length})
+                      Movimientos ({filteredHistorySales.length + filteredHistoryExpenses.length})
                     </button>
                     <button
                       type="button"
@@ -2496,42 +3204,106 @@ export function PhoneSimulator({
                       Turnos ({filteredHistoryShifts.length})
                     </button>
                   </div>
+
+                  {historyView === 'sales' && (
+                    <div className="grid grid-cols-3 gap-1">
+                      {(
+                        [
+                          { id: 'all', label: 'Todos' },
+                          { id: 'sales', label: 'Solo ingresos' },
+                          { id: 'expenses', label: 'Solo egresos' },
+                        ] as const
+                      ).map((f) => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => setHistoryTypeFilter(f.id)}
+                          className={`py-1 text-[10px] font-medium rounded-md border ${
+                            historyTypeFilter === f.id
+                              ? 'bg-slate-900 text-white border-slate-900'
+                              : 'bg-white text-slate-600 border-slate-200'
+                          }`}
+                        >
+                          {f.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 {/* History list */}
                 <div className="flex-1 overflow-y-auto slim-scroll p-4 space-y-2">
                   {historyView === 'sales' ? (
-                    filteredHistorySales.length === 0 ? (
+                    historyMovements.length === 0 ? (
                       <div className="py-8 text-center text-xs text-slate-500">
-                        No hay ventas en este rango de fechas.
+                        No hay movimientos en este rango de fechas.
                       </div>
                     ) : (
-                      filteredHistorySales.map((s) => (
-                        <div
-                          key={s.id}
-                          className="bg-white border border-slate-200/80 rounded-xl px-3 py-2 flex items-center justify-between gap-2"
-                        >
-                          <div className="min-w-0">
-                            <div className="text-xs font-semibold text-slate-900 truncate">
-                              {s.itemName}
+                      historyMovements.map((m) =>
+                        m.kind === 'sale' ? (
+                          <div
+                            key={m.id}
+                            className="bg-white border border-slate-200/80 rounded-xl px-3 py-2 flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-semibold text-slate-900 truncate">
+                                {m.sale.itemName}
+                              </div>
+                              <div className="text-[10.5px] text-slate-500 truncate">
+                                {m.sale.employeeName} ·{' '}
+                                {new Date(m.sale.createdAt).toLocaleDateString('es-PE', {
+                                  day: '2-digit',
+                                  month: 'short',
+                                })}{' '}
+                                {new Date(m.sale.createdAt).toLocaleTimeString('es-PE', {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}
+                              </div>
                             </div>
-                            <div className="text-[10.5px] text-slate-500 truncate">
-                              {s.employeeName} ·{' '}
-                              {new Date(s.createdAt).toLocaleDateString('es-PE', {
-                                day: '2-digit',
-                                month: 'short',
-                              })}{' '}
-                              {new Date(s.createdAt).toLocaleTimeString('es-PE', {
-                                hour: '2-digit',
-                                minute: '2-digit',
-                              })}
+                            <div className="text-xs font-mono font-semibold text-[#0E7C5B] tabular-nums shrink-0">
+                              +{formatSoles(m.sale.amount)}
                             </div>
                           </div>
-                          <div className="text-xs font-mono font-semibold text-slate-900 tabular-nums shrink-0">
-                            {formatSoles(s.amount)}
+                        ) : (
+                          <div
+                            key={m.id}
+                            className="bg-amber-50/75 border border-amber-200/80 rounded-xl px-3 py-2 flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-semibold text-slate-900 truncate flex items-center gap-1.5">
+                                <span className="truncate">{m.expense.description}</span>
+                                <span className="text-[9.5px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 shrink-0">
+                                  {m.expense.category}
+                                </span>
+                              </div>
+                              <div className="text-[10.5px] text-slate-500 truncate">
+                                {m.expense.paymentSource === 'caja' ? 'Caja' : 'Externo'} ·{' '}
+                                {m.expense.employeeName} ·{' '}
+                                {new Date(m.expense.createdAt).toLocaleDateString('es-PE', {
+                                  day: '2-digit',
+                                  month: 'short',
+                                })}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <div className="text-xs font-mono font-semibold text-[#B91C1C] tabular-nums">
+                                -{formatSoles(m.expense.amount)}
+                              </div>
+                              {isOwner && (
+                                <button
+                                  type="button"
+                                  onClick={() => onDeleteExpense(m.expense.id)}
+                                  aria-label="Eliminar egreso"
+                                  className="p-1 text-slate-400 hover:text-[#B91C1C]"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              )}
+                            </div>
                           </div>
-                        </div>
-                      ))
+                        )
+                      )
                     )
                   ) : historyView === 'cashiers' ? (
                     cashierSummary.length === 0 ? (
@@ -2874,13 +3646,33 @@ export function PhoneSimulator({
 
                   {/* Offline & Backup section */}
                   <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-2">
-                    <div className="text-xs font-semibold text-slate-900">
-                      Copia de seguridad y sin internet
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-xs font-semibold text-slate-900">
+                        Modo offline, bloqueo y respaldo
+                      </div>
+                      <span
+                        className={`text-[10px] font-medium px-2 py-0.5 rounded-md ${
+                          pendingSyncCount > 0
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-[#ECF7F3] text-[#0B6549]'
+                        }`}
+                      >
+                        {pendingSyncCount > 0
+                          ? `${pendingSyncCount} por sincronizar`
+                          : 'Todo sincronizado'}
+                      </span>
                     </div>
                     <p className="text-[10.5px] text-slate-500 leading-relaxed">
-                      Para dictar sin señal en Android, descarga el paquete <strong>Español offline</strong>{' '}
-                      en ajustes de voz de Google.
+                      Tu tienda y tus colaboradores quedan guardados en este teléfono para entrar con PIN sin internet.
                     </p>
+                    <button
+                      type="button"
+                      onClick={onLockCashier}
+                      className="w-full py-2 rounded-lg border border-slate-300 text-slate-800 hover:bg-slate-50 text-[11px] font-semibold flex items-center justify-center gap-1.5"
+                    >
+                      <Lock className="w-3.5 h-3.5" />
+                      Bloquear caja / Cambiar cajero
+                    </button>
                     <div className="grid grid-cols-2 gap-2">
                       <button
                         type="button"
@@ -3137,6 +3929,82 @@ export function PhoneSimulator({
                         </div>
                       );
                     })}
+                </div>
+              </div>
+            )}
+
+            {/* Simulated Camera Barcode / QR Scanner Sheet */}
+            {scannerOpen && (
+              <div className="absolute inset-0 bg-slate-900/60 flex items-end z-30">
+                <div className="w-full bg-white rounded-t-3xl p-4 space-y-3 shadow-2xl max-h-[82%] flex flex-col">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                      <ScanLine className="w-4 h-4 text-[#0E7C5B]" />
+                      {scannerOpen === 'pos' ? 'Escanear para vender' : 'Escanear código de producto'}
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setScannerOpen(null)}
+                      className="p-1 text-slate-500"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <div className="bg-slate-900 rounded-2xl p-4 text-center text-white space-y-2">
+                    <div className="mx-auto w-32 h-20 border-2 border-dashed border-emerald-400 rounded-xl flex items-center justify-center">
+                      <QrCode className="w-8 h-8 text-emerald-300" />
+                    </div>
+                    <div className="text-[11px] text-slate-300">
+                      En Android abre la cámara ZXing para leer códigos EAN o etiquetas QR <span className="font-mono">VC-</span>.
+                    </div>
+                  </div>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={scannerCodeInput}
+                      onChange={(e) => setScannerCodeInput(e.target.value)}
+                      placeholder="Escribe o pega un código..."
+                      className="flex-1 px-3 py-2 text-xs font-mono rounded-xl border border-slate-200"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleSimulatedBarcodeScan(scannerCodeInput)}
+                      disabled={!scannerCodeInput.trim()}
+                      className="px-3 py-2 rounded-xl bg-[#0E7C5B] text-white text-xs font-semibold disabled:opacity-40"
+                    >
+                      Leer
+                    </button>
+                  </div>
+                  {scannerOpen === 'pos' && storeCatalog.some((c) => Boolean(c.barcode)) && (
+                    <div className="space-y-1.5 overflow-y-auto slim-scroll">
+                      <div className="text-[10.5px] font-semibold text-slate-500">
+                        Simular escaneo de tu catálogo:
+                      </div>
+                      {storeCatalog
+                        .filter((c) => Boolean(c.barcode))
+                        .slice(0, 6)
+                        .map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => handleSimulatedBarcodeScan(item.barcode)}
+                            className="w-full text-left px-3 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-semibold text-slate-900 truncate">
+                                {item.name}
+                              </div>
+                              <div className="text-[10px] font-mono text-slate-500">
+                                {item.barcode}
+                              </div>
+                            </div>
+                            <span className="text-xs font-mono font-bold text-[#0E7C5B]">
+                              {formatSoles(item.referencePrice)}
+                            </span>
+                          </button>
+                        ))}
+                    </div>
+                  )}
                 </div>
               </div>
             )}

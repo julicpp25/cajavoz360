@@ -4,8 +4,10 @@ import {
   Cloud,
   Download,
   ExternalLink,
+  KeyRound,
   Lock,
   LogOut,
+  RotateCcw,
   ShieldCheck,
   Trash2,
   Upload,
@@ -15,6 +17,7 @@ import type {
   ActiveSession,
   CatalogItemDoc,
   EmployeeDoc,
+  ExpenseDoc,
   LicenseStatus,
   SaleDoc,
   ShiftDoc,
@@ -28,6 +31,7 @@ interface FirestoreInspectorProps {
   employees: EmployeeDoc[];
   shifts: ShiftDoc[];
   sales: SaleDoc[];
+  expenses: ExpenseDoc[];
   catalog: CatalogItemDoc[];
   trialConfig: TrialConfigDoc;
   activeStore: StoreDoc | null;
@@ -41,8 +45,10 @@ interface FirestoreInspectorProps {
   onCloudSignOut: () => void;
   onCloudPush: () => void;
   onCloudPull: () => void;
+  onCloudResetPin: (newPin: string) => void;
   onCloudWipe: () => void;
   onCloudReleaseAuth: () => void;
+  onCloudFullReset: () => void;
   onClearLocalStores: () => void;
   onUpdateLicense: (storeId: string, status: LicenseStatus) => void;
   onOpenCodeTab: (path: string) => void;
@@ -55,6 +61,7 @@ export function FirestoreInspector({
   employees,
   shifts,
   sales,
+  expenses,
   catalog,
   trialConfig,
   activeStore,
@@ -68,8 +75,10 @@ export function FirestoreInspector({
   onCloudSignOut,
   onCloudPush,
   onCloudPull,
+  onCloudResetPin,
   onCloudWipe,
   onCloudReleaseAuth,
+  onCloudFullReset,
   onClearLocalStores,
   onUpdateLicense,
   onOpenCodeTab,
@@ -77,10 +86,12 @@ export function FirestoreInspector({
   onOpenCloudTab,
 }: FirestoreInspectorProps) {
   const [collectionView, setCollectionView] = useState<
-    'store' | 'employees' | 'shifts' | 'sales' | 'catalog'
+    'store' | 'employees' | 'shifts' | 'sales' | 'expenses' | 'catalog'
   >('store');
+  const [newPinDraft, setNewPinDraft] = useState('');
   const [confirmWipe, setConfirmWipe] = useState(false);
   const [confirmReleaseAuth, setConfirmReleaseAuth] = useState(false);
+  const [confirmFullReset, setConfirmFullReset] = useState(false);
 
   const freeTrialCount = useMemo(
     () => stores.filter((s) => s.licensePlan === 'free_trial').length,
@@ -96,6 +107,11 @@ export function FirestoreInspector({
   const storeSales = useMemo(
     () => (inspectedStore ? sales.filter((s) => s.storeId === inspectedStore.id) : []),
     [inspectedStore, sales]
+  );
+
+  const storeExpenses = useMemo(
+    () => (inspectedStore ? expenses.filter((e) => e.storeId === inspectedStore.id) : []),
+    [expenses, inspectedStore]
   );
 
   const pendingQrCount = useMemo(() => {
@@ -141,6 +157,8 @@ export function FirestoreInspector({
         );
       case 'sales':
         return JSON.stringify(storeSales.slice(0, 8), null, 2);
+      case 'expenses':
+        return JSON.stringify(storeExpenses.slice(0, 8), null, 2);
       case 'catalog':
         return JSON.stringify(
           catalog.filter((c) => c.storeId === inspectedStore.id),
@@ -148,11 +166,16 @@ export function FirestoreInspector({
           2
         );
     }
-  }, [catalog, collectionView, employees, inspectedStore, shifts, storeSales]);
+  }, [catalog, collectionView, employees, inspectedStore, shifts, storeExpenses, storeSales]);
 
   const totalStoreSales = useMemo(
     () => storeSales.reduce((acc, s) => acc + s.amount, 0),
     [storeSales]
+  );
+
+  const totalStoreExpenses = useMemo(
+    () => storeExpenses.reduce((acc, e) => acc + e.amount, 0),
+    [storeExpenses]
   );
 
   return (
@@ -176,17 +199,18 @@ export function FirestoreInspector({
           <div className="mt-1 text-xl font-bold font-mono tabular-nums text-slate-900">
             {freeTrialCount}/{trialConfig.trialCap}
           </div>
+          <div className="text-[11px] text-slate-500 mt-0.5">{activeCount} activas</div>
         </div>
         <div>
-          <div className="text-xs text-slate-500">Licencias activas</div>
+          <div className="text-xs text-slate-500">Ingresos</div>
           <div className="mt-1 text-xl font-bold font-mono tabular-nums text-[#0E7C5B]">
-            {activeCount}
+            {formatSoles(totalStoreSales)}
           </div>
         </div>
         <div>
-          <div className="text-xs text-slate-500">Ventas tienda</div>
-          <div className="mt-1 text-xl font-bold font-mono tabular-nums text-slate-900">
-            {formatSoles(totalStoreSales)}
+          <div className="text-xs text-slate-500">Egresos</div>
+          <div className="mt-1 text-xl font-bold font-mono tabular-nums text-amber-700">
+            -{formatSoles(totalStoreExpenses)}
           </div>
         </div>
         <div>
@@ -294,82 +318,156 @@ export function FirestoreInspector({
         )}
 
         {cloudEmail && (
-          <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[11px] text-slate-500">
-              Si tu correo quedó bloqueado por un inicio previo sin contraseña, borra tus tiendas y libera el correo Auth antes de registrarte de nuevo en el APK.
-            </span>
-            <div className="flex flex-wrap items-center gap-2">
-              {!confirmWipe ? (
+          <div className="pt-2.5 border-t border-slate-100 space-y-2.5">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!/^\d{4,6}$/.test(newPinDraft.trim()) || cloudBusy) return;
+                onCloudResetPin(newPinDraft.trim());
+                setNewPinDraft('');
+              }}
+              className="flex flex-wrap items-center justify-between gap-2"
+            >
+              <span className="text-[11px] text-slate-600 flex items-center gap-1.5">
+                <KeyRound className="w-3.5 h-3.5 text-[#0E7C5B] shrink-0" />
+                Reiniciar clave/PIN en Firestore y Auth sin borrar datos:
+              </span>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={newPinDraft}
+                  onChange={(e) => setNewPinDraft(e.target.value.replace(/\D/g, ''))}
+                  placeholder="PIN 4-6 díg."
+                  className="w-28 px-2.5 py-1.5 text-xs font-mono rounded-lg border border-slate-300 focus:outline-none focus:border-[#0E7C5B]"
+                />
                 <button
-                  type="button"
-                  disabled={cloudBusy}
-                  onClick={() => {
-                    setConfirmReleaseAuth(false);
-                    setConfirmWipe(true);
-                  }}
-                  className="px-2.5 py-1.5 rounded-lg border border-red-200 text-[#B91C1C] hover:bg-red-50 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap"
+                  type="submit"
+                  disabled={cloudBusy || !/^\d{4,6}$/.test(newPinDraft.trim())}
+                  className="px-2.5 py-1.5 rounded-lg bg-[#0E7C5B] hover:bg-[#0B6549] disabled:opacity-50 text-white text-xs font-semibold whitespace-nowrap"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Vaciar Firebase
+                  Reiniciar clave
                 </button>
-              ) : (
-                <div className="flex items-center gap-1.5">
+              </div>
+            </form>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+              <span className="text-[11px] text-slate-500">
+                O borra todo y libera tu correo Auth para registrarte desde cero en el APK:
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                {!confirmFullReset ? (
                   <button
                     type="button"
                     disabled={cloudBusy}
                     onClick={() => {
                       setConfirmWipe(false);
-                      onCloudWipe();
+                      setConfirmReleaseAuth(false);
+                      setConfirmFullReset(true);
                     }}
-                    className="px-2.5 py-1.5 rounded-lg bg-[#B91C1C] hover:bg-red-800 text-white text-xs font-semibold whitespace-nowrap"
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
                   >
-                    ¿Seguro? Sí, vaciar
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Reiniciar todo
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmWipe(false)}
-                    className="px-2 py-1.5 rounded-lg bg-slate-100 text-slate-700 text-xs"
-                  >
-                    Cancelar
-                  </button>
-                </div>
-              )}
+                ) : (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={cloudBusy}
+                      onClick={() => {
+                        setConfirmFullReset(false);
+                        onCloudFullReset();
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-[#B91C1C] hover:bg-red-800 text-white text-xs font-semibold whitespace-nowrap"
+                    >
+                      ¿Confirmar reinicio total?
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmFullReset(false)}
+                      className="px-2 py-1.5 rounded-lg bg-slate-100 text-slate-700 text-xs"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                )}
 
-              {!confirmReleaseAuth ? (
-                <button
-                  type="button"
-                  disabled={cloudBusy}
-                  onClick={() => {
-                    setConfirmWipe(false);
-                    setConfirmReleaseAuth(true);
-                  }}
-                  className="px-2.5 py-1.5 rounded-lg border border-amber-200 text-amber-800 hover:bg-amber-50 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap"
-                >
-                  <UserX className="w-3.5 h-3.5" />
-                  Liberar correo Auth
-                </button>
-              ) : (
-                <div className="flex items-center gap-1.5">
+                {!confirmWipe ? (
                   <button
                     type="button"
                     disabled={cloudBusy}
                     onClick={() => {
                       setConfirmReleaseAuth(false);
-                      onCloudReleaseAuth();
+                      setConfirmFullReset(false);
+                      setConfirmWipe(true);
                     }}
-                    className="px-2.5 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold whitespace-nowrap"
+                    className="px-2.5 py-1.5 rounded-lg border border-red-200 text-[#B91C1C] hover:bg-red-50 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap"
                   >
-                    Confirmar liberar correo
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Vaciar Firebase
                   </button>
+                ) : (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={cloudBusy}
+                      onClick={() => {
+                        setConfirmWipe(false);
+                        onCloudWipe();
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-[#B91C1C] hover:bg-red-800 text-white text-xs font-semibold whitespace-nowrap"
+                    >
+                      ¿Seguro? Sí, vaciar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmWipe(false)}
+                      className="px-2 py-1.5 rounded-lg bg-slate-100 text-slate-700 text-xs"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                )}
+
+                {!confirmReleaseAuth ? (
                   <button
                     type="button"
-                    onClick={() => setConfirmReleaseAuth(false)}
-                    className="px-2 py-1.5 rounded-lg bg-slate-100 text-slate-700 text-xs"
+                    disabled={cloudBusy}
+                    onClick={() => {
+                      setConfirmWipe(false);
+                      setConfirmFullReset(false);
+                      setConfirmReleaseAuth(true);
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg border border-amber-200 text-amber-800 hover:bg-amber-50 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap"
                   >
-                    Cancelar
+                    <UserX className="w-3.5 h-3.5" />
+                    Liberar correo Auth
                   </button>
-                </div>
-              )}
+                ) : (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={cloudBusy}
+                      onClick={() => {
+                        setConfirmReleaseAuth(false);
+                        onCloudReleaseAuth();
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold whitespace-nowrap"
+                    >
+                      Confirmar liberar correo
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmReleaseAuth(false)}
+                      className="px-2 py-1.5 rounded-lg bg-slate-100 text-slate-700 text-xs"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -436,6 +534,7 @@ export function FirestoreInspector({
                 { id: 'employees', label: 'employees' },
                 { id: 'shifts', label: 'shifts' },
                 { id: 'sales', label: 'sales' },
+                { id: 'expenses', label: 'expenses' },
                 { id: 'catalog', label: 'catalog' },
               ] as const
             ).map((tab) => (

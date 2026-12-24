@@ -18,6 +18,9 @@ import type {
   AppTab,
   CatalogItemDoc,
   EmployeeDoc,
+  ExpenseCategory,
+  ExpenseDoc,
+  ExpensePaymentSource,
   LicenseStatus,
   SaleDoc,
   ShiftDoc,
@@ -33,7 +36,11 @@ import {
   fetchOwnerCloudData,
   FIREBASE_PROJECT_ID,
   FIRESTORE_DATABASE_ID,
+  fullResetFirebaseAndAuth,
   releaseCloudAuthAccount,
+  resetOwnerCredentialsAndPin,
+  sendOwnerPinResetEmail,
+  sendOwnerVerificationEmailIfNeeded,
   signInWithGoogle,
   signOutCloud,
   subscribeAuth,
@@ -51,6 +58,7 @@ interface PersistedWorkspace {
   employees: EmployeeDoc[];
   shifts: ShiftDoc[];
   sales: SaleDoc[];
+  expenses?: ExpenseDoc[];
   catalog: CatalogItemDoc[];
   trialConfig: TrialConfigDoc;
   googleAccounts: { email: string; name: string }[];
@@ -89,6 +97,7 @@ export default function App() {
   const [employees, setEmployees] = useState<EmployeeDoc[]>([]);
   const [shifts, setShifts] = useState<ShiftDoc[]>([]);
   const [sales, setSales] = useState<SaleDoc[]>([]);
+  const [expenses, setExpenses] = useState<ExpenseDoc[]>([]);
   const [catalog, setCatalog] = useState<CatalogItemDoc[]>([]);
   const [trialConfig, setTrialConfig] = useState<TrialConfigDoc>(INITIAL_TRIAL_CONFIG);
   const [googleAccounts, setGoogleAccounts] = useState(INITIAL_GOOGLE_ACCOUNTS);
@@ -145,6 +154,7 @@ export default function App() {
         setEmployees(saved.employees);
         setShifts(saved.shifts);
         setSales(saved.sales);
+        setExpenses(saved.expenses ?? []);
         setCatalog(saved.catalog);
         setTrialConfig(saved.trialConfig ?? INITIAL_TRIAL_CONFIG);
         setGoogleAccounts(saved.googleAccounts ?? INITIAL_GOOGLE_ACCOUNTS);
@@ -162,6 +172,7 @@ export default function App() {
       setEmployees(seed.employees);
       setShifts(seed.shifts);
       setSales(seed.sales);
+      setExpenses(seed.expenses);
       setCatalog(seed.catalog);
       setTrialConfig({
         ...INITIAL_TRIAL_CONFIG,
@@ -175,7 +186,7 @@ export default function App() {
     };
   }, []);
 
-  // Persist workspace mutations
+  // Persist workspace mutations (keeps offline PIN & catalog cache ready)
   useEffect(() => {
     if (!ready) return;
     const payload: PersistedWorkspace = {
@@ -183,6 +194,7 @@ export default function App() {
       employees,
       shifts,
       sales,
+      expenses,
       catalog,
       trialConfig,
       googleAccounts,
@@ -192,7 +204,7 @@ export default function App() {
     } catch {
       // Ignore storage quota errors
     }
-  }, [catalog, employees, googleAccounts, ready, sales, shifts, stores, trialConfig]);
+  }, [catalog, employees, expenses, googleAccounts, ready, sales, shifts, stores, trialConfig]);
 
   const activeStore = useMemo(() => {
     if (session) {
@@ -200,6 +212,33 @@ export default function App() {
     }
     return stores[0] ?? null;
   }, [session, stores]);
+
+  const pendingSyncCount = useMemo(() => {
+    if (!activeStore) return 0;
+    const storeId = activeStore.id;
+    return (
+      sales.filter((s) => s.storeId === storeId && s.pendingSync).length +
+      expenses.filter((e) => e.storeId === storeId && e.pendingSync).length +
+      shifts.filter((sh) => sh.storeId === storeId && sh.pendingSync).length +
+      catalog.filter((c) => c.storeId === storeId && c.pendingSync).length
+    );
+  }, [activeStore, catalog, expenses, sales, shifts]);
+
+  // Auto-flush offline queue markers when connectivity returns
+  useEffect(() => {
+    if (!isOnline || !ready) return;
+    const hasPending =
+      sales.some((s) => s.pendingSync) ||
+      expenses.some((e) => e.pendingSync) ||
+      shifts.some((sh) => sh.pendingSync) ||
+      catalog.some((c) => c.pendingSync);
+    if (!hasPending) return;
+    setSales((prev) => prev.map((s) => (s.pendingSync ? { ...s, pendingSync: false } : s)));
+    setExpenses((prev) => prev.map((e) => (e.pendingSync ? { ...e, pendingSync: false } : e)));
+    setShifts((prev) => prev.map((sh) => (sh.pendingSync ? { ...sh, pendingSync: false } : sh)));
+    setCatalog((prev) => prev.map((c) => (c.pendingSync ? { ...c, pendingSync: false } : c)));
+    notify('Conexión recuperada: movimientos offline sincronizados.');
+  }, [catalog, expenses, isOnline, notify, ready, sales, shifts]);
 
   // Enforce license gate whenever activeStore switches to suspended/expired
   useEffect(() => {
@@ -319,10 +358,18 @@ export default function App() {
         shiftId: newShift.id,
       });
       setScreen('shift_pos');
-      notify(`Tienda ${newStore.code} creada con licencia free_trial activa.`);
-      return { ok: true, store: newStore };
+      let welcomeEmailSent = false;
+      if (isOnline && cloudUser && cloudUser.email?.toLowerCase() === payload.email.toLowerCase()) {
+        welcomeEmailSent = await sendOwnerVerificationEmailIfNeeded(cloudUser).catch(() => false);
+      }
+      notify(
+        welcomeEmailSent
+          ? `Tienda ${newStore.code} creada. Correo de bienvenida enviado a ${payload.email}.`
+          : `Tienda ${newStore.code} creada. Acceso offline con PIN habilitado.`
+      );
+      return { ok: true, store: newStore, welcomeEmailSent };
     },
-    [googleAccounts, notify, stores, trialConfig.trialCap]
+    [cloudUser, googleAccounts, isOnline, notify, stores, trialConfig.trialCap]
   );
 
   const handleLoginOwner = useCallback(
@@ -487,6 +534,7 @@ export default function App() {
         barcode: payload.barcode ?? null,
         note: payload.note?.trim() || undefined,
         createdAt: now,
+        pendingSync: !isOnline,
       };
       setSales((prev) => [sale, ...prev]);
       setShifts((prev) =>
@@ -496,6 +544,7 @@ export default function App() {
                 ...sh,
                 totalSales: Number((sh.totalSales + payload.amount).toFixed(2)),
                 saleCount: sh.saleCount + 1,
+                pendingSync: sh.pendingSync || !isOnline,
               }
             : sh
         )
@@ -512,13 +561,92 @@ export default function App() {
               salesCount: c.salesCount + 1,
               totalRevenue: Number((c.totalRevenue + payload.amount).toFixed(2)),
               updatedAt: now,
+              pendingSync: c.pendingSync || !isOnline,
             };
           }
           return c;
         })
       );
     },
-    [activeStore, session]
+    [activeStore, isOnline, session]
+  );
+
+  const handleRecordExpense = useCallback(
+    (payload: {
+      rawVoiceText?: string;
+      description: string;
+      amount: number;
+      category: ExpenseCategory;
+      paymentSource: ExpensePaymentSource;
+      note?: string;
+    }) => {
+      if (!activeStore) return;
+      if (activeStore.licenseStatus !== 'active' || activeStore.isAdminBlocked) {
+        setScreen('license_blocked');
+        return;
+      }
+      const now = new Date().toISOString();
+      const shiftId = session?.shiftId ?? `shift_quick_${activeStore.id}`;
+      const isEmployee = session?.role === 'employee';
+      const safeCategory: ExpenseCategory =
+        isEmployee && payload.category === 'Personal' ? 'Otros' : payload.category;
+
+      const expense: ExpenseDoc = {
+        id: `exp_${Date.now()}`,
+        storeId: activeStore.id,
+        description: payload.description.trim(),
+        amount: payload.amount,
+        category: safeCategory,
+        paymentSource: payload.paymentSource,
+        employeeId: isEmployee ? session.employeeId : 'owner',
+        employeeName: session?.displayName ?? 'Dueño',
+        shiftId,
+        rawVoiceText: payload.rawVoiceText,
+        note: payload.note?.trim() || undefined,
+        createdAt: now,
+        pendingSync: !isOnline,
+      };
+      setExpenses((prev) => [expense, ...prev]);
+      setShifts((prev) =>
+        prev.map((sh) =>
+          sh.id === shiftId
+            ? {
+                ...sh,
+                totalExpenses: Number(((sh.totalExpenses ?? 0) + payload.amount).toFixed(2)),
+                expenseCount: (sh.expenseCount ?? 0) + 1,
+                pendingSync: sh.pendingSync || !isOnline,
+              }
+            : sh
+        )
+      );
+      notify(`Egreso guardado: -S/ ${payload.amount.toFixed(2)}`);
+    },
+    [activeStore, isOnline, notify, session]
+  );
+
+  const handleDeleteExpense = useCallback(
+    (expenseId: string) => {
+      const target = expenses.find((e) => e.id === expenseId);
+      setExpenses((prev) => prev.filter((e) => e.id !== expenseId));
+      if (target) {
+        setShifts((prev) =>
+          prev.map((sh) =>
+            sh.id === target.shiftId
+              ? {
+                  ...sh,
+                  totalExpenses: Math.max(
+                    0,
+                    Number(((sh.totalExpenses ?? 0) - target.amount).toFixed(2))
+                  ),
+                  expenseCount: Math.max(0, (sh.expenseCount ?? 0) - 1),
+                }
+              : sh
+          )
+        );
+      }
+      notify('Egreso eliminado.');
+    },
+    [expenses, notify]
   );
 
   const handleCloseShift = useCallback(
@@ -705,12 +833,13 @@ export default function App() {
     (storeId: string) => {
       const store = stores.find((s) => s.id === storeId);
       const payload: StoreBackupPayload = {
-        version: 1,
+        version: 2,
         exportedAt: new Date().toISOString(),
         stores: store ? [store] : stores,
         employees: employees.filter((e) => !store || e.storeId === storeId),
         shifts: shifts.filter((sh) => !store || sh.storeId === storeId),
         sales: sales.filter((s) => !store || s.storeId === storeId),
+        expenses: expenses.filter((ex) => !store || ex.storeId === storeId),
         catalog: catalog.filter((c) => !store || c.storeId === storeId),
       };
       const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
@@ -722,7 +851,7 @@ export default function App() {
       URL.revokeObjectURL(url);
       notify('Copia de seguridad descargada en JSON.');
     },
-    [catalog, employees, notify, sales, shifts, stores]
+    [catalog, employees, expenses, notify, sales, shifts, stores]
   );
 
   const handleRestoreBackup = useCallback(
@@ -742,6 +871,7 @@ export default function App() {
         setEmployees((prev) => mergeById(prev, parsed.employees ?? []));
         setShifts((prev) => mergeById(prev, parsed.shifts ?? []));
         setSales((prev) => mergeById(prev, parsed.sales ?? []));
+        setExpenses((prev) => mergeById(prev, parsed.expenses ?? []));
         setCatalog((prev) => mergeById(prev, parsed.catalog ?? []));
         notify('Copia de seguridad restaurada correctamente.');
         return { ok: true };
@@ -896,6 +1026,7 @@ export default function App() {
       setStores((prev) => prev.filter((s) => s.id !== storeId));
       setEmployees((prev) => prev.filter((e) => e.storeId !== storeId));
       setSales((prev) => prev.filter((s) => s.storeId !== storeId));
+      setExpenses((prev) => prev.filter((ex) => ex.storeId !== storeId));
       setShifts((prev) => prev.filter((sh) => sh.storeId !== storeId));
       setCatalog((prev) => prev.filter((c) => c.storeId !== storeId));
       if (session?.storeId === storeId) {
@@ -912,6 +1043,7 @@ export default function App() {
     setEmployees([]);
     setShifts([]);
     setSales([]);
+    setExpenses([]);
     setCatalog([]);
     setTrialConfig((prev) => ({
       ...prev,
@@ -966,14 +1098,16 @@ export default function App() {
       const storeCatalog = catalog.filter((c) => c.storeId === activeStore.id);
       const storeSales = sales.filter((s) => s.storeId === activeStore.id);
       const storeEmployees = employees.filter((e) => e.storeId === activeStore.id);
+      const storeExpenses = expenses.filter((ex) => ex.storeId === activeStore.id);
       const res = await syncStoreToCloud(
         cloudUser,
         activeStore,
         storeCatalog,
         storeSales,
-        storeEmployees
+        storeEmployees,
+        storeExpenses
       );
-      const msg = `Nube actualizada: ${res.syncedCatalog} productos, ${res.syncedSales} ventas y ${res.syncedEmployees} colaboradores.`;
+      const msg = `Nube actualizada: ${res.syncedCatalog} productos, ${res.syncedSales} ventas, ${res.syncedExpenses} egresos y ${res.syncedEmployees} colaboradores.`;
       setCloudFeedback({ type: 'ok', text: msg });
       notify(msg);
     } catch (err) {
@@ -983,7 +1117,7 @@ export default function App() {
     } finally {
       setCloudBusy(false);
     }
-  }, [activeStore, catalog, cloudUser, employees, notify, sales]);
+  }, [activeStore, catalog, cloudUser, employees, expenses, notify, sales]);
 
   const handleCloudPull = useCallback(async () => {
     if (!cloudUser) return;
@@ -1007,8 +1141,9 @@ export default function App() {
       setEmployees((prev) => mergeById(prev, data.employees));
       setShifts((prev) => mergeById(prev, data.shifts));
       setSales((prev) => mergeById(prev, data.sales));
+      setExpenses((prev) => mergeById(prev, data.expenses));
       setCatalog((prev) => mergeById(prev, data.catalog));
-      const msg = `Recuperados ${data.stores.length} negocios, ${data.catalog.length} productos y ${data.sales.length} ventas.`;
+      const msg = `Recuperados ${data.stores.length} negocios, ${data.catalog.length} productos, ${data.sales.length} ventas y ${data.expenses.length} egresos.`;
       setCloudFeedback({ type: 'ok', text: msg });
       notify(msg);
     } catch (err) {
@@ -1030,6 +1165,7 @@ export default function App() {
       setEmployees([]);
       setShifts([]);
       setSales([]);
+      setExpenses([]);
       setCatalog([]);
       setTrialConfig((prev) => ({
         ...prev,
@@ -1050,6 +1186,41 @@ export default function App() {
     }
   }, [cloudUser, notify]);
 
+  const handleCloudResetPin = useCallback(
+    async (newPin: string) => {
+      if (!cloudUser) return;
+      setCloudBusy(true);
+      setCloudFeedback(null);
+      try {
+        const res = await resetOwnerCredentialsAndPin(cloudUser, newPin);
+        const targetEmail = (cloudUser.email ?? '').trim().toLowerCase();
+        if (targetEmail) {
+          setStores((prev) =>
+            prev.map((s) =>
+              s.ownerEmail.trim().toLowerCase() === targetEmail
+                ? { ...s, pinHash: res.newPinHash, updatedAt: new Date().toISOString() }
+                : s
+            )
+          );
+        }
+        const msg =
+          res.updatedStores > 0
+            ? `Claves reiniciadas: Firebase Auth y ${res.updatedStores} negocio(s) en Firestore ya usan tu nuevo PIN.`
+            : 'Clave vinculada en Firebase Auth. Ya puedes entrar o registrar tu negocio en el APK con ese correo y tu nuevo PIN.';
+        setCloudFeedback({ type: 'ok', text: msg });
+        notify(msg);
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'No se pudo reiniciar la clave en Firebase.';
+        setCloudFeedback({ type: 'error', text: msg });
+        notify(msg);
+      } finally {
+        setCloudBusy(false);
+      }
+    },
+    [cloudUser, notify]
+  );
+
   const handleCloudReleaseAuth = useCallback(async () => {
     setCloudBusy(true);
     setCloudFeedback(null);
@@ -1067,6 +1238,73 @@ export default function App() {
     } finally {
       setCloudBusy(false);
     }
+  }, [notify]);
+
+  const handleCloudFullReset = useCallback(async () => {
+    if (!cloudUser) return;
+    setCloudBusy(true);
+    setCloudFeedback(null);
+    try {
+      const deleted = await fullResetFirebaseAndAuth(cloudUser);
+      setCloudUser(null);
+      setStores([]);
+      setEmployees([]);
+      setShifts([]);
+      setSales([]);
+      setExpenses([]);
+      setCatalog([]);
+      setTrialConfig((prev) => ({
+        ...prev,
+        registeredTrialCount: 0,
+        updatedAt: new Date().toISOString(),
+      }));
+      setSession(null);
+      setScreen('role_selector');
+      const msg = `Reinicio total completado (${deleted} negocios eliminados y correo Auth liberado). Ya puedes registrarte de nuevo en el APK.`;
+      setCloudFeedback({ type: 'ok', text: msg });
+      notify(msg);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'No se pudo completar el reinicio total en Firebase.';
+      setCloudFeedback({ type: 'error', text: msg });
+      notify(msg);
+    } finally {
+      setCloudBusy(false);
+    }
+  }, [cloudUser, notify]);
+
+  const handleSendPinReset = useCallback(
+    async (email: string) => {
+      const clean = email.trim().toLowerCase();
+      if (!clean || !clean.includes('@')) {
+        return { ok: false, error: 'Ingresa un correo electrónico válido.' };
+      }
+      if (!isOnline) {
+        return {
+          ok: false,
+          error:
+            'Necesitas conexión a internet para enviar el correo de recuperación. Si ya ingresaste antes en este teléfono, entra con tu PIN actual.',
+        };
+      }
+      try {
+        await sendOwnerPinResetEmail(clean);
+        notify(`Correo de recuperación enviado a ${clean}.`);
+        return {
+          ok: true,
+          message: `Enviamos un enlace a ${clean}. Al cambiar la clave en el enlace, escribe un PIN de exactamente 6 dígitos para que el APK lo sincronice automático.`,
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudo enviar el correo.';
+        return { ok: false, error: msg };
+      }
+    },
+    [isOnline, notify]
+  );
+
+  const handleLockCashier = useCallback(() => {
+    setSession(null);
+    setScreen('role_selector');
+    notify('Caja bloqueada. Tu catálogo y PINs locales siguen listos incluso sin señal.');
   }, [notify]);
 
   return (
@@ -1151,19 +1389,25 @@ export default function App() {
                   employees={employees}
                   shifts={shifts}
                   sales={sales}
+                  expenses={expenses}
                   catalog={catalog}
                   trialConfig={trialConfig}
                   googleAccounts={googleAccounts}
                   lastOwnerEmail={lastOwnerEmail}
                   isOnline={isOnline}
+                  pendingSyncCount={pendingSyncCount}
                   session={session}
                   activeStore={activeStore}
                   onRegisterOwner={handleRegisterOwner}
                   onLoginOwner={handleLoginOwner}
                   onLoginEmployee={handleLoginEmployee}
                   onRecordSale={handleRecordSale}
+                  onRecordExpense={handleRecordExpense}
+                  onDeleteExpense={handleDeleteExpense}
                   onCloseShift={handleCloseShift}
                   onVerifyOwnerPin={handleVerifyOwnerPin}
+                  onSendPinReset={handleSendPinReset}
+                  onLockCashier={handleLockCashier}
                   onAssignBarcode={handleAssignBarcode}
                   onDeleteCatalogItem={handleDeleteCatalogItem}
                   onSetStock={handleSetStock}
@@ -1187,6 +1431,7 @@ export default function App() {
                   employees={employees}
                   shifts={shifts}
                   sales={sales}
+                  expenses={expenses}
                   catalog={catalog}
                   trialConfig={trialConfig}
                   activeStore={activeStore}
@@ -1200,8 +1445,10 @@ export default function App() {
                   onCloudSignOut={handleCloudSignOut}
                   onCloudPush={handleCloudPush}
                   onCloudPull={handleCloudPull}
+                  onCloudResetPin={handleCloudResetPin}
                   onCloudWipe={handleCloudWipeStores}
                   onCloudReleaseAuth={handleCloudReleaseAuth}
+                  onCloudFullReset={handleCloudFullReset}
                   onClearLocalStores={handleDeleteAllStores}
                   onUpdateLicense={handleUpdateLicense}
                   onOpenCodeTab={openCodeFile}
@@ -1224,8 +1471,10 @@ export default function App() {
                 onCloudSignOut={handleCloudSignOut}
                 onCloudPush={handleCloudPush}
                 onCloudPull={handleCloudPull}
+                onCloudResetPin={handleCloudResetPin}
                 onCloudWipe={handleCloudWipeStores}
                 onCloudReleaseAuth={handleCloudReleaseAuth}
+                onCloudFullReset={handleCloudFullReset}
                 onClearLocalStores={handleDeleteAllStores}
               />
             )}

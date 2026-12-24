@@ -2,8 +2,11 @@ package pe.vozcaja.pos.ui.auth
 
 import android.accounts.AccountManager
 import android.app.Activity
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -28,6 +32,7 @@ import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
@@ -44,6 +49,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -59,12 +65,16 @@ fun OwnerAuthScreen(
     onSuccess: (Store) -> Unit
 ) {
     val state by viewModel.uiState.collectAsState()
+    val context = LocalContext.current
 
     var mode by remember { mutableIntStateOf(0) } // 0 = Registrar, 1 = Ya tengo cuenta
     var email by remember { mutableStateOf(viewModel.getLastOwnerEmail()) }
     var storeName by remember { mutableStateOf("") }
     var whatsapp by remember { mutableStateOf("") }
     var pin by remember { mutableStateOf("") }
+    var showKeyResetHelp by remember { mutableStateOf(false) }
+    var resetDialogOpen by remember { mutableStateOf(false) }
+    var resetEmail by remember { mutableStateOf(viewModel.getLastOwnerEmail()) }
 
     var selectedRubric by remember { mutableStateOf(RubricCatalog.all.first()) }
     var selectedSubCategory by remember { mutableStateOf(RubricCatalog.all.first().subCategories.first()) }
@@ -335,5 +345,130 @@ fun OwnerAuthScreen(
                 fontWeight = FontWeight.Bold
             )
         }
+
+        TextButton(
+            onClick = {
+                resetEmail = email
+                resetDialogOpen = true
+            },
+            modifier = Modifier.align(Alignment.CenterHorizontally)
+        ) {
+            Text(
+                text = "¿Olvidaste tu PIN? Recuperar por correo",
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = "Modo sin internet: una vez ingreses con conexión, tu correo y PIN quedan cifrados en el teléfono para abrir caja offline.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+            )
+        }
+
+        TextButton(
+            onClick = { showKeyResetHelp = !showKeyResetHelp },
+            modifier = Modifier.align(Alignment.CenterHorizontally)
+        ) {
+            Text(
+                text = "Opciones avanzadas de Nube Firebase",
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+
+        if (showKeyResetHelp || state.errorMessage != null) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Reiniciar claves en Firebase / Firestore",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Si usaste tu correo antes en la web o cambiaste de PIN, usa recuperar por correo o abre Nube Firebase para reiniciar claves.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            val uri = Uri.parse("https://ais-dev-uuanvisfts3vpeyvwj5qs6-373507003832.us-east1.run.app")
+                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+                                .onFailure {
+                                    viewModel.onAccountPickerMessage(
+                                        "Abre Nube Firebase en tu navegador: https://ais-dev-uuanvisfts3vpeyvwj5qs6-373507003832.us-east1.run.app"
+                                    )
+                                }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Abrir Nube Firebase (reiniciar claves)")
+                    }
+                    TextButton(
+                        onClick = {
+                            pin = ""
+                            viewModel.resetLocalAuthState()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Limpiar sesión local del teléfono")
+                    }
+                }
+            }
+        }
+    }
+
+    if (resetDialogOpen) {
+        AlertDialog(
+            onDismissRequest = { if (!state.loading) resetDialogOpen = false },
+            title = { Text("Recuperar PIN por correo") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Te enviaremos un enlace de Firebase a tu correo. Al abrirlo, escribe un número de 6 dígitos como tu nueva clave e inicia sesión aquí con ese PIN.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = resetEmail,
+                        onValueChange = { resetEmail = it },
+                        label = { Text("Correo del negocio") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !state.loading && resetEmail.contains("@"),
+                    onClick = {
+                        viewModel.sendPinResetEmail(resetEmail)
+                        mode = 1
+                        resetDialogOpen = false
+                    }
+                ) {
+                    Text("Enviar enlace")
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !state.loading, onClick = { resetDialogOpen = false }) {
+                    Text("Cancelar")
+                }
+            }
+        )
     }
 }

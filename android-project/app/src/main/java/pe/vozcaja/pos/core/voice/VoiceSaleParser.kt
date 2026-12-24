@@ -1,5 +1,6 @@
 package pe.vozcaja.pos.core.voice
 
+import pe.vozcaja.pos.data.model.ExpenseCategory
 import java.text.Normalizer
 import java.util.Locale
 
@@ -7,6 +8,19 @@ data class ParsedSale(
     val rawText: String,
     val itemName: String,
     val amount: Double
+)
+
+enum class MovementType {
+    SALE,
+    EXPENSE
+}
+
+data class ParsedMovement(
+    val type: MovementType,
+    val rawText: String,
+    val itemName: String,
+    val amount: Double,
+    val category: ExpenseCategory
 )
 
 object VoiceSaleParser {
@@ -30,6 +44,48 @@ object VoiceSaleParser {
     )
 
     private val numericTailRegex = Regex("(?:s/\\.?\\s*)?(\\d+(?:[.,]\\d{1,2})?)\\s*(?:soles?|sol)?\\s*$", RegexOption.IGNORE_CASE)
+    private val expensePrefixRegex = Regex("^(?:egreso|gasto|gast[eé]|pag[oóu][eé]?|pague|pagu[eé]|compr[aoeé]|salida|retiro)(?:\\s+de)?\\s+", RegexOption.IGNORE_CASE)
+
+    fun inferExpenseCategory(text: String): ExpenseCategory {
+        val norm = text.normalizeToken()
+        return when {
+            listOf("personal", "sueldo", "salario", "planilla", "jornal", "quincena", "empleado", "trabajador", "cajero", "mozo", "bono")
+                .any { it in norm } -> ExpenseCategory.PERSONAL
+            listOf("luz", "agua", "internet", "alquiler", "renta", "telefono", "gas", "recibo", "energia", "servicio", "mantenimiento")
+                .any { it in norm } -> ExpenseCategory.SERVICIOS
+            listOf("mercaderia", "compra", "proveedor", "flete", "gaseosa", "arroz", "pollo", "insumo", "stock", "bodega", "caja", "paquete", "abasto", "ropa", "tela", "pan")
+                .any { it in norm } -> ExpenseCategory.MERCADERIA
+            else -> ExpenseCategory.OTROS
+        }
+    }
+
+    fun parseMovement(rawInput: String): ParsedMovement? {
+        val cleaned = rawInput.trim().replace(Regex("\\s+"), " ")
+        if (cleaned.isBlank()) return null
+
+        val prefixMatch = expensePrefixRegex.find(cleaned)
+        if (prefixMatch != null) {
+            val withoutPrefix = cleaned.removeRange(prefixMatch.range).trim()
+            val parsed = parse(withoutPrefix) ?: return null
+            val category = inferExpenseCategory(cleaned)
+            return ParsedMovement(
+                type = MovementType.EXPENSE,
+                rawText = cleaned,
+                itemName = parsed.itemName,
+                amount = parsed.amount,
+                category = category
+            )
+        }
+
+        val parsed = parse(cleaned) ?: return null
+        return ParsedMovement(
+            type = MovementType.SALE,
+            rawText = cleaned,
+            itemName = parsed.itemName,
+            amount = parsed.amount,
+            category = ExpenseCategory.OTROS
+        )
+    }
 
     fun parse(rawInput: String): ParsedSale? {
         val cleaned = rawInput.trim().replace(Regex("\\s+"), " ")

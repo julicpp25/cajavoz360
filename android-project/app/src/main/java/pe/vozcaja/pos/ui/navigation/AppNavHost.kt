@@ -96,6 +96,12 @@ fun AppNavHost(authViewModel: AuthViewModel = viewModel()) {
                 isOwner = state.isOwnerSession,
                 isSuperAdmin = state.isSuperAdmin,
                 onStoreUpdated = { updated -> authViewModel.onStoreUpdated(updated) },
+                onLockCashier = {
+                    authViewModel.clearSession()
+                    navController.navigate(Routes.EMPLOYEE_AUTH) {
+                        popUpTo(0) { inclusive = true }
+                    }
+                },
                 onLogout = {
                     authViewModel.clearSession()
                     navController.navigate(Routes.ROLE_SELECTOR) {

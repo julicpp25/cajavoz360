@@ -28,6 +28,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -81,6 +83,7 @@ fun MyStoreScreen(
     store: Store?,
     repository: FirestoreRepository = remember { FirestoreRepository() },
     onStoreUpdated: (Store) -> Unit,
+    onLockCashier: () -> Unit = {},
     onLogout: () -> Unit
 ) {
     val activeStore = store ?: return
@@ -88,6 +91,9 @@ fun MyStoreScreen(
     val clipboardManager = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val employees by repository.observeEmployees(activeStore.id).collectAsState(initial = emptyList())
+    val pendingSyncCount by remember(activeStore.id) { repository.observePendingSyncCount(activeStore.id) }
+        .collectAsState(initial = 0)
+    var syncingNow by remember { mutableStateOf(false) }
     val rubric = remember(activeStore.rubricId, activeStore.category) {
         RubricCatalog.resolveForStore(activeStore.rubricId, activeStore.category)
     }
@@ -589,12 +595,76 @@ fun MyStoreScreen(
         }
 
         item {
-            OutlinedButton(
-                shape = RoundedCornerShape(14.dp),
-                onClick = onLogout,
-                modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (pendingSyncCount > 0) Color(0xFFFFFBEB) else MaterialTheme.colorScheme.surface
+                ),
+                border = BorderStroke(
+                    1.dp,
+                    if (pendingSyncCount > 0) Color(0xFFF59E0B) else MaterialTheme.colorScheme.outline
+                ),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Cerrar sesión")
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (pendingSyncCount > 0) "Pendientes offline (${pendingSyncCount})" else "Nube sincronizada",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (pendingSyncCount > 0) "Se subirán automáticamente al tener señal." else "Todas las operaciones están respaldadas.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (pendingSyncCount > 0) {
+                        Button(
+                            enabled = !syncingNow,
+                            onClick = {
+                                scope.launch {
+                                    syncingNow = true
+                                    repository.syncPendingOfflineWrites(activeStore.id)
+                                        .onSuccess { count ->
+                                            feedback = if (count > 0) "Sincronizados $count registros offline." else "Sin conexión aún; siguen a salvo en el teléfono."
+                                        }
+                                        .onFailure { errorMsg = it.message }
+                                    syncingNow = false
+                                }
+                            }
+                        ) {
+                            Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(if (syncingNow) "..." else "Subir")
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+                OutlinedButton(
+                    shape = RoundedCornerShape(14.dp),
+                    onClick = onLockCashier,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Cambiar cajero")
+                }
+                OutlinedButton(
+                    shape = RoundedCornerShape(14.dp),
+                    onClick = onLogout,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Cerrar sesión")
+                }
             }
         }
     }

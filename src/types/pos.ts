@@ -33,6 +33,9 @@ export interface EmployeeDoc {
   updatedAt?: string;
 }
 
+export type ExpenseCategory = 'Mercadería' | 'Personal' | 'Servicios' | 'Otros';
+export type ExpensePaymentSource = 'caja' | 'externo';
+
 export interface ShiftDoc {
   id: string;
   storeId: string;
@@ -42,8 +45,11 @@ export interface ShiftDoc {
   closedAt: string | null;
   totalSales: number;
   saleCount: number;
+  totalExpenses?: number;
+  expenseCount?: number;
   sentWhatsapp: boolean;
   closedWithoutWhatsapp?: boolean;
+  pendingSync?: boolean;
 }
 
 export interface SaleDoc {
@@ -58,6 +64,23 @@ export interface SaleDoc {
   barcode: string | null;
   note?: string;
   createdAt: string;
+  pendingSync?: boolean;
+}
+
+export interface ExpenseDoc {
+  id: string;
+  storeId: string;
+  description: string;
+  amount: number;
+  category: ExpenseCategory;
+  paymentSource: ExpensePaymentSource;
+  employeeId: string;
+  employeeName: string;
+  shiftId: string;
+  rawVoiceText?: string;
+  note?: string;
+  createdAt: string;
+  pendingSync?: boolean;
 }
 
 export interface CatalogItemDoc {
@@ -75,6 +98,7 @@ export interface CatalogItemDoc {
   salesCount: number;
   totalRevenue: number;
   updatedAt: string;
+  pendingSync?: boolean;
 }
 
 export interface TrialConfigDoc {
@@ -91,6 +115,7 @@ export interface StoreBackupPayload {
   employees: EmployeeDoc[];
   shifts: ShiftDoc[];
   sales: SaleDoc[];
+  expenses?: ExpenseDoc[];
   catalog: CatalogItemDoc[];
 }
 

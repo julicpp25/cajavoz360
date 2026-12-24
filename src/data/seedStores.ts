@@ -1,6 +1,7 @@
 import type {
   CatalogItemDoc,
   EmployeeDoc,
+  ExpenseDoc,
   SaleDoc,
   ShiftDoc,
   StoreDoc,
@@ -29,6 +30,7 @@ export interface SeedDataset {
   employees: EmployeeDoc[];
   shifts: ShiftDoc[];
   sales: SaleDoc[];
+  expenses: ExpenseDoc[];
   catalog: CatalogItemDoc[];
 }
 
@@ -41,6 +43,7 @@ export function buildSeedDataset(_ownerPinHash: string, _empPinHash: string): Se
     employees: [],
     shifts: [],
     sales: [],
+    expenses: [],
     catalog: [],
   };
 }

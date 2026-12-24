@@ -1,8 +1,20 @@
+import type { ExpenseCategory, ExpensePaymentSource } from '../types/pos';
+
 export interface ParsedVoiceSale {
   rawText: string;
   itemName: string;
   amount: number;
   confidence: 'high' | 'medium';
+}
+
+export interface ParsedMovement {
+  type: 'sale' | 'expense';
+  rawText: string;
+  itemName: string;
+  amount: number;
+  confidence: 'high' | 'medium';
+  expenseCategory: ExpenseCategory;
+  paymentSource: ExpensePaymentSource;
 }
 
 const UNITS: Record<string, number> = {
@@ -231,6 +243,45 @@ export function sanitizeWhatsappNumber(phone: string): string {
   return digits;
 }
 
+export function inferExpenseCategory(text: string): ExpenseCategory {
+  const norm = stripAccents(text);
+  if (/(sueldo|personal|planilla|adelanto|jornal|colaborador|cajero|cajera|mozo|ayudante)/.test(norm)) {
+    return 'Personal';
+  }
+  if (/(luz|agua|internet|telefono|alquiler|renta|recibo|cable|gas|servicio)/.test(norm)) {
+    return 'Servicios';
+  }
+  if (/(mercaderia|proveedor|compra|gaseosa|gaseosas|abarrotes|insumo|insumos|stock|reposicion|caja de|cajas de|mayorista)/.test(norm)) {
+    return 'Mercadería';
+  }
+  return 'Otros';
+}
+
+export function parseVoiceMovement(rawInput: string): ParsedMovement | null {
+  const cleaned = rawInput.trim().replace(/\s+/g, ' ');
+  if (!cleaned) return null;
+  const norm = stripAccents(cleaned);
+  const isExpense =
+    /^(egreso|gasto|compra|pago|pague|compre|adelanto|sueldo|alquiler|flete|pasaje|proveedor)\b/.test(norm) ||
+    /\b(egreso|gasto|compra de mercaderia|pago de personal|pago de gaseosas|pago de servicio)\b/.test(norm);
+
+  const strippedForParse = isExpense
+    ? cleaned.replace(/^(egreso|gasto)\s*[:,-]?\s*/i, '').trim()
+    : cleaned;
+  const parsed = parseVoiceSale(strippedForParse || cleaned);
+  if (!parsed) return null;
+
+  return {
+    type: isExpense ? 'expense' : 'sale',
+    rawText: cleaned,
+    itemName: parsed.itemName === 'Venta rápida' && isExpense ? 'Egreso general' : parsed.itemName,
+    amount: parsed.amount,
+    confidence: parsed.confidence,
+    expenseCategory: inferExpenseCategory(cleaned),
+    paymentSource: /\b(externo|yape personal|transferencia|banco|tarjeta)\b/.test(norm) ? 'externo' : 'caja',
+  };
+}
+
 export function buildShiftWhatsappMessage(params: {
   storeName: string;
   storeCode: string;
@@ -239,6 +290,9 @@ export function buildShiftWhatsappMessage(params: {
   closedAt: string;
   totalSales: number;
   saleCount: number;
+  totalExpenses?: number;
+  cashExpenses?: number;
+  expenseCount?: number;
   topLines: string[];
 }): string {
   const opened = new Date(params.openedAt).toLocaleTimeString('es-PE', {
@@ -249,8 +303,19 @@ export function buildShiftWhatsappMessage(params: {
     hour: '2-digit',
     minute: '2-digit',
   });
+  const totalExpenses = params.totalExpenses ?? 0;
+  const cashExpenses = params.cashExpenses ?? totalExpenses;
+  const expenseCount = params.expenseCount ?? 0;
+  const netCash = params.totalSales - cashExpenses;
+
   const header = `*Cierre de turno — ${params.storeName}* (${params.storeCode})`;
-  const meta = `Colaborador: ${params.employeeName}\nHorario: ${opened} - ${closed}\nVentas registradas: ${params.saleCount}\nTotal acumulado: *${formatSoles(params.totalSales)}*`;
+  const expenseLines =
+    expenseCount > 0 || totalExpenses > 0
+      ? `\nEgresos (${expenseCount}): -${formatSoles(totalExpenses)}${
+          cashExpenses !== totalExpenses ? ` (de caja: -${formatSoles(cashExpenses)})` : ''
+        }\nEfectivo neto en caja: *${formatSoles(netCash)}*`
+      : '';
+  const meta = `Colaborador: ${params.employeeName}\nHorario: ${opened} - ${closed}\nVentas registradas: ${params.saleCount}\nIngresos por ventas: *${formatSoles(params.totalSales)}*${expenseLines}`;
   const detail = params.topLines.length
     ? `\n\nÚltimos registros:\n${params.topLines.map((l) => `• ${l}`).join('\n')}`
     : '';

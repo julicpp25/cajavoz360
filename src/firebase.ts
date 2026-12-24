@@ -1,12 +1,17 @@
 import { initializeApp } from 'firebase/app';
 import {
   deleteUser,
+  EmailAuthProvider,
   getAuth,
   GoogleAuthProvider,
+  linkWithCredential,
   onAuthStateChanged,
   reauthenticateWithPopup,
+  sendEmailVerification,
+  sendPasswordResetEmail,
   signInWithPopup,
   signOut,
+  updatePassword,
   type User,
 } from 'firebase/auth';
 import {
@@ -25,7 +30,17 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
-import type { CatalogItemDoc, EmployeeDoc, SaleDoc, ShiftDoc, StoreDoc } from './types/pos';
+import type {
+  CatalogItemDoc,
+  EmployeeDoc,
+  ExpenseCategory,
+  ExpenseDoc,
+  ExpensePaymentSource,
+  SaleDoc,
+  ShiftDoc,
+  StoreDoc,
+} from './types/pos';
+import { deriveAuthPassword, hashPin, isValidPinFormat } from './utils/pinHash';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -136,6 +151,7 @@ export interface CloudWorkspaceData {
   employees: EmployeeDoc[];
   shifts: ShiftDoc[];
   sales: SaleDoc[];
+  expenses: ExpenseDoc[];
   catalog: CatalogItemDoc[];
 }
 
@@ -145,13 +161,33 @@ export async function fetchOwnerCloudData(uid: string): Promise<CloudWorkspaceDa
     const storesSnap = await getDocs(
       query(collection(db, storesPath), where('ownerUid', '==', uid), limit(20))
     );
+    const seenIds = new Set<string>();
+    const rawDocs = [...storesSnap.docs];
+    rawDocs.forEach((d) => seenIds.add(d.id));
+
+    const currentEmail = auth.currentUser?.email?.trim().toLowerCase();
+    const isAdminEmail =
+      currentEmail === 'juliocporrasp1985@gmail.com' && Boolean(auth.currentUser?.emailVerified);
+    if (isAdminEmail && currentEmail) {
+      const byEmailSnap = await getDocs(
+        query(collection(db, storesPath), where('ownerEmail', '==', currentEmail), limit(20))
+      ).catch(() => null);
+      byEmailSnap?.docs.forEach((d) => {
+        if (!seenIds.has(d.id)) {
+          seenIds.add(d.id);
+          rawDocs.push(d);
+        }
+      });
+    }
+
     const stores: StoreDoc[] = [];
     const employees: EmployeeDoc[] = [];
     const shifts: ShiftDoc[] = [];
     const sales: SaleDoc[] = [];
+    const expenses: ExpenseDoc[] = [];
     const catalog: CatalogItemDoc[] = [];
 
-    for (const sDoc of storesSnap.docs) {
+    for (const sDoc of rawDocs) {
       const d = sDoc.data();
       const storeId = sDoc.id;
       stores.push({
@@ -173,10 +209,11 @@ export async function fetchOwnerCloudData(uid: string): Promise<CloudWorkspaceDa
         updatedAt: toIso(d.updatedAt),
       });
 
-      const [empSnap, shiftSnap, saleSnap, catSnap] = await Promise.all([
+      const [empSnap, shiftSnap, saleSnap, expSnap, catSnap] = await Promise.all([
         getDocs(query(collection(db, `stores/${storeId}/employees`), limit(100))),
         getDocs(query(collection(db, `stores/${storeId}/shifts`), limit(100))),
         getDocs(query(collection(db, `stores/${storeId}/sales`), limit(200))),
+        getDocs(query(collection(db, `stores/${storeId}/expenses`), limit(200))),
         getDocs(query(collection(db, `stores/${storeId}/catalog`), limit(200))),
       ]);
 
@@ -207,6 +244,8 @@ export async function fetchOwnerCloudData(uid: string): Promise<CloudWorkspaceDa
           closedAt: sd.closedAt ? toIso(sd.closedAt) : null,
           totalSales: Number(sd.totalSales ?? 0),
           saleCount: Number(sd.saleCount ?? 0),
+          totalExpenses: Number(sd.totalExpenses ?? 0),
+          expenseCount: Number(sd.expenseCount ?? 0),
           sentWhatsapp: Boolean(sd.sentWhatsapp),
           closedWithoutWhatsapp: Boolean(sd.closedWithoutWhatsapp),
         });
@@ -226,6 +265,30 @@ export async function fetchOwnerCloudData(uid: string): Promise<CloudWorkspaceDa
           barcode: sd.barcode ? String(sd.barcode) : null,
           note: sd.note ? String(sd.note) : undefined,
           createdAt: toIso(sd.createdAt),
+        });
+      });
+
+      expSnap.forEach((ex) => {
+        const ed = ex.data();
+        const rawCat = String(ed.category ?? 'Otros');
+        const category: ExpenseCategory =
+          rawCat === 'Mercadería' || rawCat === 'Personal' || rawCat === 'Servicios' || rawCat === 'Otros'
+            ? rawCat
+            : 'Otros';
+        const paymentSource: ExpensePaymentSource = ed.paymentSource === 'externo' ? 'externo' : 'caja';
+        expenses.push({
+          id: ex.id,
+          storeId,
+          description: String(ed.description ?? ''),
+          amount: Number(ed.amount ?? 0),
+          category,
+          paymentSource,
+          employeeId: String(ed.employeeId ?? ''),
+          employeeName: String(ed.employeeName ?? ''),
+          shiftId: String(ed.shiftId ?? ''),
+          rawVoiceText: ed.rawVoiceText ? String(ed.rawVoiceText) : undefined,
+          note: ed.note ? String(ed.note) : undefined,
+          createdAt: toIso(ed.createdAt),
         });
       });
 
@@ -256,8 +319,9 @@ export async function fetchOwnerCloudData(uid: string): Promise<CloudWorkspaceDa
     }
 
     sales.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    expenses.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
     shifts.sort((a, b) => new Date(b.openedAt).getTime() - new Date(a.openedAt).getTime());
-    return { stores, employees, shifts, sales, catalog };
+    return { stores, employees, shifts, sales, expenses, catalog };
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, storesPath);
   }
@@ -268,8 +332,9 @@ export async function syncStoreToCloud(
   store: StoreDoc,
   storeCatalog: CatalogItemDoc[],
   storeSales: SaleDoc[],
-  storeEmployees: EmployeeDoc[]
-): Promise<{ syncedCatalog: number; syncedSales: number; syncedEmployees: number }> {
+  storeEmployees: EmployeeDoc[],
+  storeExpenses: ExpenseDoc[] = []
+): Promise<{ syncedCatalog: number; syncedSales: number; syncedEmployees: number; syncedExpenses: number }> {
   const safeStoreId = sanitizeDocId(store.id);
   const storePath = `stores/${safeStoreId}`;
   const ownerEmail = user.email ?? store.ownerEmail;
@@ -380,7 +445,28 @@ export async function syncStoreToCloud(
       }
     }
 
-    return { syncedCatalog, syncedSales, syncedEmployees };
+    let syncedExpenses = 0;
+    for (const expense of storeExpenses.slice(0, 50)) {
+      const expId = sanitizeDocId(expense.id);
+      const existingExp = await getDocFromServer(doc(db, `stores/${safeStoreId}/expenses`, expId)).catch(() => null);
+      if (!existingExp || !existingExp.exists()) {
+        await setDoc(doc(db, `stores/${safeStoreId}/expenses`, expId), {
+          description: expense.description.slice(0, 160),
+          amount: Math.max(0.01, Math.min(999999, expense.amount)),
+          category: expense.category,
+          paymentSource: expense.paymentSource,
+          employeeId: sanitizeDocId(expense.employeeId || 'owner'),
+          employeeName: (expense.employeeName || 'Dueño').slice(0, 80),
+          shiftId: sanitizeDocId(expense.shiftId || 'owner_shift'),
+          note: expense.note ? expense.note.slice(0, 160) : null,
+          rawVoiceText: expense.rawVoiceText ? expense.rawVoiceText.slice(0, 240) : null,
+          createdAt: serverTimestamp(),
+        });
+        syncedExpenses++;
+      }
+    }
+
+    return { syncedCatalog, syncedSales, syncedEmployees, syncedExpenses };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, storePath);
   }
@@ -427,7 +513,7 @@ export async function wipeAllCloudStores(user: User): Promise<number> {
       const storeId = storeDoc.id;
       const storeData = storeDoc.data();
       const storeCode = typeof storeData.code === 'string' ? storeData.code : '';
-      const subCollections = ['employees', 'staff', 'shifts', 'sales', 'catalog'] as const;
+      const subCollections = ['employees', 'staff', 'shifts', 'sales', 'expenses', 'catalog'] as const;
 
       for (const sub of subCollections) {
         const subSnap = await getDocs(
@@ -453,6 +539,14 @@ export async function wipeAllCloudStores(user: User): Promise<number> {
     }
 
     if (isAdminEmail) {
+      const strayCodesSnap = await getDocs(query(collection(db, 'storeCodes'), limit(200))).catch(
+        () => null
+      );
+      if (strayCodesSnap) {
+        for (const codeDoc of strayCodesSnap.docs) {
+          await deleteDoc(codeDoc.ref).catch(() => undefined);
+        }
+      }
       await setDoc(
         doc(db, 'config', 'trial'),
         {
@@ -471,6 +565,101 @@ export async function wipeAllCloudStores(user: User): Promise<number> {
   }
 }
 
+export async function resetOwnerCredentialsAndPin(
+  user: User,
+  newPin: string
+): Promise<{ updatedStores: number; newPinHash: string }> {
+  const email = user.email?.trim().toLowerCase();
+  if (!email) {
+    throw new Error('Tu sesión de nube no tiene un correo asociado.');
+  }
+  if (!isValidPinFormat(newPin)) {
+    throw new Error('El nuevo PIN debe tener entre 4 y 6 dígitos numéricos.');
+  }
+
+  const [authPassword, newPinHash] = await Promise.all([
+    deriveAuthPassword(email, newPin),
+    hashPin(newPin),
+  ]);
+
+  const ensureRecentGoogle = async () => {
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    await reauthenticateWithPopup(user, provider);
+  };
+
+  const hasPasswordProvider = user.providerData.some((p) => p.providerId === 'password');
+  if (hasPasswordProvider) {
+    try {
+      await updatePassword(user, authPassword);
+    } catch {
+      await ensureRecentGoogle();
+      await updatePassword(user, authPassword);
+    }
+  } else {
+    const cred = EmailAuthProvider.credential(email, authPassword);
+    try {
+      await linkWithCredential(user, cred);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('provider-already-linked')) {
+        await updatePassword(user, authPassword);
+      } else {
+        await ensureRecentGoogle();
+        try {
+          await linkWithCredential(user, cred);
+        } catch (retryErr) {
+          const retryMsg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+          if (retryMsg.includes('provider-already-linked')) {
+            await updatePassword(user, authPassword);
+          } else {
+            throw retryErr;
+          }
+        }
+      }
+    }
+  }
+
+  const storesPath = 'stores';
+  try {
+    const seen = new Set<string>();
+    const docsToUpdate = [];
+    const byUid = await getDocs(
+      query(collection(db, storesPath), where('ownerUid', '==', user.uid), limit(20))
+    );
+    for (const d of byUid.docs) {
+      seen.add(d.id);
+      docsToUpdate.push(d);
+    }
+
+    if (user.emailVerified) {
+      const byEmail = await getDocs(
+        query(collection(db, storesPath), where('ownerEmail', '==', email), limit(20))
+      ).catch(() => null);
+      byEmail?.docs.forEach((d) => {
+        if (!seen.has(d.id)) {
+          seen.add(d.id);
+          docsToUpdate.push(d);
+        }
+      });
+    }
+
+    let updatedStores = 0;
+    for (const storeDoc of docsToUpdate) {
+      await updateDoc(storeDoc.ref, {
+        ownerUid: user.uid,
+        pinHash: newPinHash,
+        updatedAt: serverTimestamp(),
+      });
+      updatedStores++;
+    }
+
+    return { updatedStores, newPinHash };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, storesPath);
+  }
+}
+
 export async function releaseCloudAuthAccount(): Promise<void> {
   const current = auth.currentUser;
   if (!current) return;
@@ -482,5 +671,26 @@ export async function releaseCloudAuthAccount(): Promise<void> {
     await reauthenticateWithPopup(current, provider);
     await deleteUser(current);
   }
+}
+
+export async function fullResetFirebaseAndAuth(user: User): Promise<number> {
+  const deleted = await wipeAllCloudStores(user);
+  await releaseCloudAuthAccount();
+  return deleted;
+}
+
+export async function sendOwnerPinResetEmail(email: string): Promise<void> {
+  const normalized = email.trim().toLowerCase();
+  if (!normalized || !normalized.includes('@')) {
+    throw new Error('Ingresa un correo válido para enviar la recuperación.');
+  }
+  await sendPasswordResetEmail(auth, normalized);
+}
+
+export async function sendOwnerVerificationEmailIfNeeded(user?: User | null): Promise<boolean> {
+  const target = user ?? auth.currentUser;
+  if (!target || target.emailVerified) return false;
+  await sendEmailVerification(target);
+  return true;
 }
 

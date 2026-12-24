@@ -69,6 +69,21 @@ fun AdminDashboardScreen(
             }
         }
 
+        if (!repository.isUsingPlaceholderFirebase() && !repository.isCurrentEmailVerified()) {
+            OutlinedButton(
+                onClick = {
+                    scope.launch {
+                        repository.sendOwnerVerificationEmail()
+                            .onSuccess { adminFeedback = it }
+                            .onFailure { adminFeedback = it.message ?: "No se pudo enviar verificación." }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Verificar mi correo Gmail para ver todas las tiendas")
+            }
+        }
+
         adminFeedback?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
         }

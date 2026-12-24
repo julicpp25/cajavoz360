@@ -33,6 +33,16 @@ export function isValidPinFormat(pin: string): boolean {
 }
 
 /**
+ * Deriva la misma contraseña fuerte SHA-256 que usa PinHasher.kt en Android
+ * para que Firebase Auth (Correo + PIN) y la web compartan exactamente la misma clave.
+ */
+export async function deriveAuthPassword(email: string, pin: string): Promise<string> {
+  const input = `vozcaja-auth-v1:${email.trim().toLowerCase()}:${pin.trim()}`;
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
+  return bytesToHex(new Uint8Array(digest));
+}
+
+/**
  * Genera un hash seguro con sal aleatoria (PBKDF2WithHmacSHA256) idéntico
  * al formato guardado por `PinHasher.kt` en Android:
  * `pbkdf2$<iteraciones>$<saltHex>$<hashHex>`

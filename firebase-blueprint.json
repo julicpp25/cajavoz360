@@ -117,6 +117,8 @@
         "closedAt": { "type": "string", "format": "date-time" },
         "totalSales": { "type": "number" },
         "saleCount": { "type": "integer" },
+        "totalExpenses": { "type": "number" },
+        "expenseCount": { "type": "integer" },
         "sentWhatsapp": { "type": "boolean" },
         "closedWithoutWhatsapp": { "type": "boolean" }
       },
@@ -159,6 +161,24 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["name", "normalizedKey", "referencePrice", "updatedAt"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Egreso registrado por compra de mercaderia, pago de personal, servicios u otros.",
+      "type": "object",
+      "properties": {
+        "description": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "amount": { "type": "number" },
+        "category": { "type": "string", "enum": ["Mercadería", "Personal", "Servicios", "Otros"] },
+        "paymentSource": { "type": "string", "enum": ["caja", "externo"] },
+        "employeeId": { "type": "string", "maxLength": 128 },
+        "employeeName": { "type": "string", "maxLength": 80 },
+        "shiftId": { "type": "string", "maxLength": 128 },
+        "rawVoiceText": { "type": "string", "maxLength": 240 },
+        "note": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["description", "amount", "category", "paymentSource", "employeeId", "employeeName", "shiftId", "createdAt"]
     }
   },
   "firestore": {
@@ -197,6 +217,10 @@
     "/stores/{storeId}/sales/{saleId}": {
       "schema": { "$ref": "#/entities/Sale" },
       "description": "Ventas registradas en la tienda."
+    },
+    "/stores/{storeId}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "Egresos registrados en la tienda."
     },
     "/stores/{storeId}/catalog/{itemId}": {
       "schema": { "$ref": "#/entities/CatalogItem" },

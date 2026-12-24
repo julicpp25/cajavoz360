@@ -105,6 +105,12 @@ fun AppNavHost(authViewModel: AuthViewModel = viewModel()) {
                 isOwner = state.isOwnerSession,
                 isSuperAdmin = state.isSuperAdmin,
                 onStoreUpdated = { updated -> authViewModel.onStoreUpdated(updated) },
+                onLockCashier = {
+                    authViewModel.clearSession()
+                    navController.navigate(Routes.EMPLOYEE_AUTH) {
+                        popUpTo(0) { inclusive = true }
+                    }
+                },
                 onLogout = {
                     authViewModel.clearSession()
                     navController.navigate(Routes.ROLE_SELECTOR) {
@@ -219,11 +225,25 @@ class AuthViewModel(
                             activeStore = store,
                             activeShift = null,
                             isOwnerSession = true,
-                            isSuperAdmin = superAdmin
+                            isSuperAdmin = superAdmin,
+                            infoMessage = "Cuenta creada. Enviamos correo de bienvenida/verificación a \${store.ownerEmail}."
                         )
                     }
                     watchLicense(store.id)
                     onReady(store)
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(loading = false, errorMessage = err.message) }
+                }
+        }
+    }
+
+    fun sendPinResetEmail(email: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(loading = true, errorMessage = null, infoMessage = null) }
+            repository.sendOwnerPinResetEmail(email)
+                .onSuccess { msg ->
+                    _uiState.update { it.copy(loading = false, infoMessage = msg) }
                 }
                 .onFailure { err ->
                     _uiState.update { it.copy(loading = false, errorMessage = err.message) }
@@ -292,6 +312,18 @@ class AuthViewModel(
                     _uiState.update { it.copy(activeStore = updated) }
                 }
             }
+        }
+    }
+
+    fun resetLocalAuthState() {
+        storeObserverJob?.cancel()
+        repository.signOut()
+        _uiState.update {
+            it.copy(
+                loading = false,
+                errorMessage = null,
+                infoMessage = "Sesión local limpiada. Si tu PIN quedó desincronizado, usa 'Reiniciar claves en Nube Firebase'."
+            )
         }
     }
 
@@ -552,8 +584,11 @@ fun RoleSelectorScreen(
 
 import android.accounts.AccountManager
 import android.app.Activity
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -570,6 +605,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -578,6 +614,7 @@ import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
@@ -594,6 +631,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -609,12 +647,16 @@ fun OwnerAuthScreen(
     onSuccess: (Store) -> Unit
 ) {
     val state by viewModel.uiState.collectAsState()
+    val context = LocalContext.current
 
     var mode by remember { mutableIntStateOf(0) } // 0 = Registrar, 1 = Ya tengo cuenta
     var email by remember { mutableStateOf(viewModel.getLastOwnerEmail()) }
     var storeName by remember { mutableStateOf("") }
     var whatsapp by remember { mutableStateOf("") }
     var pin by remember { mutableStateOf("") }
+    var showKeyResetHelp by remember { mutableStateOf(false) }
+    var resetDialogOpen by remember { mutableStateOf(false) }
+    var resetEmail by remember { mutableStateOf(viewModel.getLastOwnerEmail()) }
 
     var selectedRubric by remember { mutableStateOf(RubricCatalog.all.first()) }
     var selectedSubCategory by remember { mutableStateOf(RubricCatalog.all.first().subCategories.first()) }
@@ -885,6 +927,131 @@ fun OwnerAuthScreen(
                 fontWeight = FontWeight.Bold
             )
         }
+
+        TextButton(
+            onClick = {
+                resetEmail = email
+                resetDialogOpen = true
+            },
+            modifier = Modifier.align(Alignment.CenterHorizontally)
+        ) {
+            Text(
+                text = "¿Olvidaste tu PIN? Recuperar por correo",
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = "Modo sin internet: una vez ingreses con conexión, tu correo y PIN quedan cifrados en el teléfono para abrir caja offline.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+            )
+        }
+
+        TextButton(
+            onClick = { showKeyResetHelp = !showKeyResetHelp },
+            modifier = Modifier.align(Alignment.CenterHorizontally)
+        ) {
+            Text(
+                text = "Opciones avanzadas de Nube Firebase",
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+
+        if (showKeyResetHelp || state.errorMessage != null) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Reiniciar claves en Firebase / Firestore",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Si usaste tu correo antes en la web o cambiaste de PIN, usa recuperar por correo o abre Nube Firebase para reiniciar claves.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            val uri = Uri.parse("https://ais-dev-uuanvisfts3vpeyvwj5qs6-373507003832.us-east1.run.app")
+                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+                                .onFailure {
+                                    viewModel.onAccountPickerMessage(
+                                        "Abre Nube Firebase en tu navegador: https://ais-dev-uuanvisfts3vpeyvwj5qs6-373507003832.us-east1.run.app"
+                                    )
+                                }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Abrir Nube Firebase (reiniciar claves)")
+                    }
+                    TextButton(
+                        onClick = {
+                            pin = ""
+                            viewModel.resetLocalAuthState()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Limpiar sesión local del teléfono")
+                    }
+                }
+            }
+        }
+    }
+
+    if (resetDialogOpen) {
+        AlertDialog(
+            onDismissRequest = { if (!state.loading) resetDialogOpen = false },
+            title = { Text("Recuperar PIN por correo") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Te enviaremos un enlace de Firebase a tu correo. Al abrirlo, escribe un número de 6 dígitos como tu nueva clave e inicia sesión aquí con ese PIN.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = resetEmail,
+                        onValueChange = { resetEmail = it },
+                        label = { Text("Correo del negocio") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !state.loading && resetEmail.contains("@"),
+                    onClick = {
+                        viewModel.sendPinResetEmail(resetEmail)
+                        mode = 1
+                        resetDialogOpen = false
+                    }
+                ) {
+                    Text("Enviar enlace")
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !state.loading, onClick = { resetDialogOpen = false }) {
+                    Text("Cancelar")
+                }
+            }
+        )
     }
 }
 `,
@@ -1114,6 +1281,7 @@ fun MainHomeScreen(
     isOwner: Boolean,
     isSuperAdmin: Boolean,
     onStoreUpdated: (Store) -> Unit,
+    onLockCashier: () -> Unit = {},
     onLogout: () -> Unit
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -1170,6 +1338,7 @@ fun MainHomeScreen(
                         shift = shift,
                         isOwner = isOwner,
                         onOpenCatalog = { selectedTab = 1 },
+                        onLockCashier = onLockCashier,
                         onLogout = onLogout
                     )
                     1 -> CatalogCleanupScreen(
@@ -1183,6 +1352,7 @@ fun MainHomeScreen(
                     3 -> MyStoreScreen(
                         store = store,
                         onStoreUpdated = onStoreUpdated,
+                        onLockCashier = onLockCashier,
                         onLogout = onLogout
                     )
                     4 -> AdminDashboardScreen(
@@ -1231,6 +1401,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -1284,6 +1456,7 @@ fun MyStoreScreen(
     store: Store?,
     repository: FirestoreRepository = remember { FirestoreRepository() },
     onStoreUpdated: (Store) -> Unit,
+    onLockCashier: () -> Unit = {},
     onLogout: () -> Unit
 ) {
     val activeStore = store ?: return
@@ -1291,6 +1464,9 @@ fun MyStoreScreen(
     val clipboardManager = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val employees by repository.observeEmployees(activeStore.id).collectAsState(initial = emptyList())
+    val pendingSyncCount by remember(activeStore.id) { repository.observePendingSyncCount(activeStore.id) }
+        .collectAsState(initial = 0)
+    var syncingNow by remember { mutableStateOf(false) }
     val rubric = remember(activeStore.rubricId, activeStore.category) {
         RubricCatalog.resolveForStore(activeStore.rubricId, activeStore.category)
     }
@@ -1792,12 +1968,76 @@ fun MyStoreScreen(
         }
 
         item {
-            OutlinedButton(
-                shape = RoundedCornerShape(14.dp),
-                onClick = onLogout,
-                modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (pendingSyncCount > 0) Color(0xFFFFFBEB) else MaterialTheme.colorScheme.surface
+                ),
+                border = BorderStroke(
+                    1.dp,
+                    if (pendingSyncCount > 0) Color(0xFFF59E0B) else MaterialTheme.colorScheme.outline
+                ),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Cerrar sesión")
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (pendingSyncCount > 0) "Pendientes offline (\${pendingSyncCount})" else "Nube sincronizada",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (pendingSyncCount > 0) "Se subirán automáticamente al tener señal." else "Todas las operaciones están respaldadas.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (pendingSyncCount > 0) {
+                        Button(
+                            enabled = !syncingNow,
+                            onClick = {
+                                scope.launch {
+                                    syncingNow = true
+                                    repository.syncPendingOfflineWrites(activeStore.id)
+                                        .onSuccess { count ->
+                                            feedback = if (count > 0) "Sincronizados \$count registros offline." else "Sin conexión aún; siguen a salvo en el teléfono."
+                                        }
+                                        .onFailure { errorMsg = it.message }
+                                    syncingNow = false
+                                }
+                            }
+                        ) {
+                            Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(if (syncingNow) "..." else "Subir")
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+                OutlinedButton(
+                    shape = RoundedCornerShape(14.dp),
+                    onClick = onLockCashier,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Cambiar cajero")
+                }
+                OutlinedButton(
+                    shape = RoundedCornerShape(14.dp),
+                    onClick = onLogout,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Cerrar sesión")
+                }
             }
         }
     }
@@ -2010,9 +2250,11 @@ fun LicenseBlockedScreen(
     summary: 'Fase 1: Botón circular grande de voz, selector rápido de guardados, aviso offline, verificación editable y cierre obligatorio WhatsApp para colaborador.',
     content: `package pe.vozcaja.pos.ui.pos
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -2022,6 +2264,7 @@ import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -2035,21 +2278,28 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -2058,6 +2308,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -2069,19 +2320,27 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.launch
-import androidx.compose.foundation.Image
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
+import pe.vozcaja.pos.core.barcode.QrBarcodeHelper
 import pe.vozcaja.pos.core.export.ReportExportHelper
 import pe.vozcaja.pos.core.rubric.RubricCatalog
+import pe.vozcaja.pos.core.voice.MovementType
 import pe.vozcaja.pos.core.voice.VoiceSaleParser
 import pe.vozcaja.pos.core.whatsapp.WhatsappShareHelper
+import pe.vozcaja.pos.data.model.Expense
+import pe.vozcaja.pos.data.model.ExpenseCategory
+import pe.vozcaja.pos.data.model.ExpensePaymentSource
+import pe.vozcaja.pos.data.model.Sale
 import pe.vozcaja.pos.data.model.Shift
 import pe.vozcaja.pos.data.model.Store
 import pe.vozcaja.pos.data.repository.FirestoreRepository
@@ -2090,6 +2349,11 @@ import pe.vozcaja.pos.ui.theme.WhatsappGreen
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+private sealed class ShiftMovementRow(val sortMs: Long) {
+    data class SaleRow(val sale: Sale, val ts: Long) : ShiftMovementRow(ts)
+    data class ExpenseRow(val expense: Expense, val ts: Long) : ShiftMovementRow(ts)
+}
 
 private fun isDeviceOnline(context: Context): Boolean {
     val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
@@ -2116,6 +2380,7 @@ fun ShiftPosScreen(
     isOwner: Boolean = true,
     repository: FirestoreRepository = remember { FirestoreRepository() },
     onOpenCatalog: () -> Unit,
+    onLockCashier: () -> Unit = {},
     onLogout: () -> Unit
 ) {
     val context = LocalContext.current
@@ -2143,9 +2408,45 @@ fun ShiftPosScreen(
     val savedSales = remember(allSales, shift?.id, isOwner) {
         if (!isOwner && shift != null) allSales.filter { it.shiftId == shift.id } else allSales
     }
+
+    val empIdForExpenses = shift?.employeeId ?: activeStore.ownerUid
+    val expensesFlow = remember(activeStore.id, isOwner, empIdForExpenses) {
+        repository.observeStoreExpenses(activeStore.id, isOwner, empIdForExpenses)
+    }
+    val allExpenses by expensesFlow.collectAsState(initial = emptyList())
+    val shiftExpenses = remember(allExpenses, shift?.id, isOwner) {
+        if (!isOwner && shift != null) allExpenses.filter { it.shiftId == shift.id } else allExpenses
+    }
+
+    val pendingSyncCount by remember(activeStore.id) { repository.observePendingSyncCount(activeStore.id) }
+        .collectAsState(initial = 0)
+
+    LaunchedEffect(online, pendingSyncCount) {
+        if (online && pendingSyncCount > 0) {
+            repository.syncPendingOfflineWrites(activeStore.id)
+        }
+    }
+
     val catalogFlow = remember(activeStore.id) { repository.observeStoreCatalog(activeStore.id) }
     val savedCatalog by catalogFlow.collectAsState(initial = emptyList())
-    val total = savedSales.sumOf { it.amount }
+
+    val totalIncome = savedSales.sumOf { it.amount }
+    val totalExpenses = shiftExpenses.sumOf { it.amount }
+    val cashExpenses = shiftExpenses
+        .filter { it.paymentSource == ExpensePaymentSource.CAJA.value }
+        .sumOf { it.amount }
+    val netCash = totalIncome - cashExpenses
+
+    val timelineRows = remember(savedSales, shiftExpenses) {
+        val list = mutableListOf<ShiftMovementRow>()
+        savedSales.forEach { s -> list.add(ShiftMovementRow.SaleRow(s, s.createdAt?.toDate()?.time ?: 0L)) }
+        shiftExpenses.forEach { e -> list.add(ShiftMovementRow.ExpenseRow(e, e.createdAt?.toDate()?.time ?: 0L)) }
+        list.sortedByDescending { it.sortMs }
+    }
+
+    var movementMode by remember { mutableStateOf("sale") } // "sale" o "expense"
+    var expenseCategory by remember { mutableStateOf(ExpenseCategory.MERCADERIA) }
+    var expenseSource by remember { mutableStateOf(ExpensePaymentSource.CAJA) }
 
     var voiceDraft by remember { mutableStateOf("") }
     var hasPendingSale by remember { mutableStateOf(false) }
@@ -2166,7 +2467,17 @@ fun ShiftPosScreen(
     fun loadForConfirmation(rawText: String) {
         val clean = rawText.trim()
         if (clean.isBlank()) return
-        val parsed = VoiceSaleParser.parse(clean)
+        val parsed = VoiceSaleParser.parseMovement(clean)
+        if (parsed?.type == MovementType.EXPENSE) {
+            movementMode = "expense"
+            expenseCategory = if (!isOwner && parsed.category == ExpenseCategory.PERSONAL) {
+                ExpenseCategory.OTROS
+            } else {
+                parsed.category
+            }
+        } else if (parsed?.type == MovementType.SALE) {
+            movementMode = "sale"
+        }
         pendingRawText = clean
         pendingItemName = parsed?.itemName ?: clean
         pendingAmountText = parsed?.let {
@@ -2176,17 +2487,17 @@ fun ShiftPosScreen(
         pendingBarcode = null
         hasPendingSale = true
         errorMessage = if (parsed == null) {
-            "No detecté el monto exacto. Ingresa el precio abajo y pulsa Guardar venta."
+            "No detecté el monto exacto. Ingresa el monto abajo y pulsa Guardar."
         } else null
-        statusMessage = "Verifica los datos antes de guardar."
+        statusMessage = if (movementMode == "expense") "Verifica el egreso antes de guardar." else "Verifica los datos antes de guardar."
         voiceDraft = ""
     }
 
-    fun confirmAndSaveSale() {
+    fun confirmAndSaveMovement() {
         val amount = pendingAmountText.trim().replace(',', '.').toDoubleOrNull()
         val itemName = pendingItemName.trim()
         if (itemName.isBlank()) {
-            errorMessage = "Ingresa el nombre."
+            errorMessage = if (movementMode == "expense") "Ingresa el detalle del egreso." else "Ingresa el nombre."
             return
         }
         if (amount == null || amount <= 0.0) {
@@ -2198,31 +2509,118 @@ fun ShiftPosScreen(
             employeeId = activeStore.ownerUid,
             employeeName = "Dueño"
         )
-        val rawToStore = pendingRawText.ifBlank { "\$itemName, \$amount soles" }
 
         scope.launch {
-            repository.recordVoiceSale(
-                storeId = activeStore.id,
-                shiftId = activeShift.id,
-                employeeId = activeShift.employeeId,
-                employeeName = activeShift.employeeName,
-                rawVoiceText = rawToStore,
-                itemName = itemName,
-                amount = amount,
-                barcode = pendingBarcode,
-                note = pendingNote.trim().ifBlank { null }
-            ).onSuccess {
-                hasPendingSale = false
-                pendingRawText = ""
-                pendingItemName = ""
-                pendingAmountText = ""
-                pendingNote = ""
-                pendingBarcode = null
-                errorMessage = null
-                statusMessage = "Guardado: \$itemName — S/ \${String.format(Locale("es", "PE"), "%.2f", amount)}"
-            }.onFailure { err ->
-                errorMessage = err.message ?: "No se pudo guardar la venta."
+            if (movementMode == "expense") {
+                repository.recordExpense(
+                    storeId = activeStore.id,
+                    shiftId = activeShift.id,
+                    employeeId = activeShift.employeeId,
+                    employeeName = activeShift.employeeName,
+                    description = itemName,
+                    amount = amount,
+                    category = expenseCategory.label,
+                    paymentSource = expenseSource.value,
+                    isOwner = isOwner,
+                    note = pendingNote.trim().ifBlank { null },
+                    rawVoiceText = pendingRawText.ifBlank { null }
+                ).onSuccess {
+                    hasPendingSale = false
+                    pendingRawText = ""
+                    pendingItemName = ""
+                    pendingAmountText = ""
+                    pendingNote = ""
+                    pendingBarcode = null
+                    errorMessage = null
+                    statusMessage = "Egreso guardado: \$itemName (-S/ \${String.format(Locale("es", "PE"), "%.2f", amount)})"
+                }.onFailure { err ->
+                    errorMessage = err.message ?: "No se pudo guardar el egreso."
+                }
+            } else {
+                val rawToStore = pendingRawText.ifBlank { "\$itemName, \$amount soles" }
+                repository.recordVoiceSale(
+                    storeId = activeStore.id,
+                    shiftId = activeShift.id,
+                    employeeId = activeShift.employeeId,
+                    employeeName = activeShift.employeeName,
+                    rawVoiceText = rawToStore,
+                    itemName = itemName,
+                    amount = amount,
+                    barcode = pendingBarcode,
+                    note = pendingNote.trim().ifBlank { null }
+                ).onSuccess {
+                    hasPendingSale = false
+                    pendingRawText = ""
+                    pendingItemName = ""
+                    pendingAmountText = ""
+                    pendingNote = ""
+                    pendingBarcode = null
+                    errorMessage = null
+                    statusMessage = "Venta guardada: \$itemName (+S/ \${String.format(Locale("es", "PE"), "%.2f", amount)})"
+                }.onFailure { err ->
+                    errorMessage = err.message ?: "No se pudo guardar la venta."
+                }
             }
+        }
+    }
+
+    val scanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
+        val code = result.contents?.trim().orEmpty()
+        if (code.isBlank()) return@rememberLauncherForActivityResult
+        movementMode = "sale"
+        val match = QrBarcodeHelper.findCatalogMatch(code, savedCatalog)
+        if (match != null) {
+            pendingRawText = "Escaneo: \${match.name} (\$code)"
+            pendingItemName = match.name
+            pendingAmountText = String.format(Locale.US, "%.2f", match.referencePrice).removeSuffix(".00")
+            pendingNote = match.note.orEmpty()
+            pendingBarcode = match.barcode.ifBlank { code }
+            hasPendingSale = true
+            errorMessage = null
+            statusMessage = "Escaneado: \${match.name} (S/ \${String.format(Locale("es", "PE"), "%.2f", match.referencePrice)})"
+        } else {
+            pendingRawText = "Código escaneado: \$code"
+            pendingItemName = ""
+            pendingAmountText = ""
+            pendingNote = ""
+            pendingBarcode = code
+            hasPendingSale = true
+            errorMessage = null
+            statusMessage = "Código \$code leído. Completa nombre y monto para cobrar."
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            scanLauncher.launch(
+                ScanOptions().apply {
+                    setDesiredBarcodeFormats(ScanOptions.ALL_CODE_TYPES)
+                    setPrompt("Escanea código de barras o QR del producto")
+                    setBeepEnabled(true)
+                    setOrientationLocked(false)
+                }
+            )
+        } else {
+            errorMessage = "Permite el acceso a la cámara para escanear códigos de barras y QR."
+        }
+    }
+
+    fun launchBarcodeScanner() {
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            scanLauncher.launch(
+                ScanOptions().apply {
+                    setDesiredBarcodeFormats(ScanOptions.ALL_CODE_TYPES)
+                    setPrompt("Escanea código de barras o QR del producto")
+                    setBeepEnabled(true)
+                    setOrientationLocked(false)
+                }
+            )
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
         }
     }
 
@@ -2244,9 +2642,9 @@ fun ShiftPosScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .padding(horizontal = 18.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        if (!online) {
+        if (!online || pendingSyncCount > 0) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2257,21 +2655,24 @@ fun ShiftPosScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Sin internet · todo se guarda local.",
+                    text = if (!online) "Sin internet · guardado local (\${pendingSyncCount} por subir)"
+                    else "\${pendingSyncCount} registros pendientes de subir...",
                     style = MaterialTheme.typography.bodySmall,
                     color = Color(0xFF92400E),
                     modifier = Modifier.weight(1f)
                 )
-                TextButton(
-                    onClick = { openOfflineVoiceSettings(context) },
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                ) {
-                    Text("Voz offline", style = MaterialTheme.typography.bodySmall)
+                if (!online) {
+                    TextButton(
+                        onClick = { openOfflineVoiceSettings(context) },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                    ) {
+                        Text("Voz offline", style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             }
         }
 
-        // Balance Hero Card con degradado vivo del rubro
+        // Balance Hero Card con Ingresos, Egresos y Efectivo neto en caja
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2284,7 +2685,7 @@ fun ShiftPosScreen(
                         )
                     )
                 )
-                .padding(horizontal = 18.dp, vertical = 16.dp)
+                .padding(horizontal = 16.dp, vertical = 14.dp)
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
@@ -2300,27 +2701,82 @@ fun ShiftPosScreen(
                             color = Color.White
                         )
                         Text(
-                            text = "\${rubric.labelStaff}: \${shift?.employeeName ?: "Dueño"} · \${savedSales.size} ventas",
+                            text = "\${rubric.labelStaff}: \${shift?.employeeName ?: "Dueño"}",
                             style = MaterialTheme.typography.bodySmall,
                             color = Color.White.copy(alpha = 0.85f)
                         )
                     }
-                    OutlinedButton(
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        onClick = { if (savedCatalog.isNotEmpty()) quickPickOpen = true else onOpenCatalog() }
-                    ) {
-                        Text(rubric.labelCatalog, style = MaterialTheme.typography.labelMedium)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        IconButton(onClick = onLockCashier, modifier = Modifier.size(34.dp)) {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = "Cambiar cajero",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        OutlinedButton(
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            onClick = { if (savedCatalog.isNotEmpty()) quickPickOpen = true else onOpenCatalog() }
+                        ) {
+                            Text(rubric.labelCatalog, style = MaterialTheme.typography.labelMedium)
+                        }
                     }
                 }
                 Text(
-                    text = String.format(Locale("es", "PE"), "S/ %.2f", total),
-                    style = MaterialTheme.typography.displaySmall,
+                    text = String.format(Locale("es", "PE"), "S/ %.2f", netCash),
+                    style = MaterialTheme.typography.headlineLarge,
                     fontWeight = FontWeight.ExtraBold,
                     color = Color.White
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Ingresos (\${savedSales.size}): +S/ \${String.format(Locale("es", "PE"), "%.2f", totalIncome)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White.copy(alpha = 0.92f)
+                    )
+                    Text(
+                        text = "Egresos (\${shiftExpenses.size}): -S/ \${String.format(Locale("es", "PE"), "%.2f", totalExpenses)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color(0xFFFECACA),
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
+        // Toggle rápido Ingreso (Venta) vs Egreso (Gasto / Compra) + Escáner QR/Barras
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FilterChip(
+                selected = movementMode == "sale",
+                onClick = { movementMode = "sale" },
+                label = { Text("Ingreso (+)") },
+                modifier = Modifier.weight(1f)
+            )
+            FilterChip(
+                selected = movementMode == "expense",
+                onClick = { movementMode = "expense" },
+                label = { Text("Egreso (-)") },
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedButton(
+                onClick = { launchBarcodeScanner() },
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Icon(Icons.Default.QrCodeScanner, contentDescription = "Escanear", modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Escanear", style = MaterialTheme.typography.labelMedium)
             }
         }
 
@@ -2330,9 +2786,12 @@ fun ShiftPosScreen(
         ) {
             Box(
                 modifier = Modifier
-                    .size(102.dp)
+                    .size(92.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)),
+                    .background(
+                        if (movementMode == "expense") Color(0xFFFEE2E2)
+                        else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Button(
@@ -2346,35 +2805,44 @@ fun ShiftPosScreen(
                             if (!currentlyOnline) {
                                 putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                             }
-                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Ej. \${rubric.voiceExamples.first()}")
+                            putExtra(
+                                RecognizerIntent.EXTRA_PROMPT,
+                                if (movementMode == "expense") "Ej. egreso gaseosas, doscientos soles" else "Ej. \${rubric.voiceExamples.first()}"
+                            )
                         }
                         runCatching { voiceLauncher.launch(intent) }.onFailure {
                             errorMessage = if (!currentlyOnline) {
-                                "Sin red y sin paquete de voz offline. Descárgalo en Ajustes o elige de \${rubric.labelCatalog.lowercase()}."
+                                "Sin red y sin paquete de voz offline. Descárgalo en Ajustes o escribe abajo."
                             } else {
-                                "Voz no disponible ahora. Escribe abajo o elige de \${rubric.labelCatalog.lowercase()}."
+                                "Voz no disponible ahora. Escribe abajo o usa Escanear."
                             }
                         }
                     },
+                    colors = if (movementMode == "expense") {
+                        ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                    } else {
+                        ButtonDefaults.buttonColors()
+                    },
                     shape = CircleShape,
                     contentPadding = PaddingValues(0.dp),
-                    modifier = Modifier.size(82.dp)
+                    modifier = Modifier.size(74.dp)
                 ) {
-                    Icon(Icons.Default.Mic, contentDescription = "Dictar venta", modifier = Modifier.size(38.dp))
+                    Icon(Icons.Default.Mic, contentDescription = "Dictar", modifier = Modifier.size(34.dp))
                 }
             }
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(4.dp))
+            val samplePhrase = if (movementMode == "expense") "egreso compra mercaderia, 200 soles" else rubric.voiceExamples.first()
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                modifier = Modifier.clickable { loadForConfirmation(rubric.voiceExamples.first()) }
+                color = if (movementMode == "expense") Color(0xFFFEE2E2) else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                modifier = Modifier.clickable { loadForConfirmation(samplePhrase) }
             ) {
                 Text(
-                    text = "Toca mic o prueba: \\"\${rubric.voiceExamples.first()}\\"",
+                    text = "Toca mic o prueba: \\"\$samplePhrase\\"",
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                    color = if (movementMode == "expense") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                 )
             }
         }
@@ -2383,16 +2851,32 @@ fun ShiftPosScreen(
             Card(
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                border = BorderStroke(
+                    1.5.dp,
+                    if (movementMode == "expense") MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
+                    else MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                ),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Verifica antes de guardar", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    Text(
+                        text = if (movementMode == "expense") "Confirmar Egreso" else "Verifica antes de guardar",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (movementMode == "expense") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                    )
+                    if (!pendingBarcode.isNullOrBlank()) {
+                        Text(
+                            text = "Código: \$pendingBarcode",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedTextField(
                             value = pendingItemName,
                             onValueChange = { pendingItemName = it },
-                            label = { Text(rubric.labelCatalogSingular) },
+                            label = { Text(if (movementMode == "expense") "Concepto del egreso" else rubric.labelCatalogSingular) },
                             shape = RoundedCornerShape(10.dp),
                             singleLine = true,
                             modifier = Modifier.weight(1.4f)
@@ -2407,23 +2891,53 @@ fun ShiftPosScreen(
                             modifier = Modifier.weight(0.8f)
                         )
                     }
+                    if (movementMode == "expense") {
+                        val availableCategories = remember(isOwner) {
+                            if (isOwner) ExpenseCategory.entries else ExpenseCategory.entries.filter { it != ExpenseCategory.PERSONAL }
+                        }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(availableCategories) { cat ->
+                                FilterChip(
+                                    selected = expenseCategory == cat,
+                                    onClick = { expenseCategory = cat },
+                                    label = { Text(cat.label, style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            ExpensePaymentSource.entries.forEach { src ->
+                                FilterChip(
+                                    selected = expenseSource == src,
+                                    onClick = { expenseSource = src },
+                                    label = { Text("Sale de: \${src.label}", style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
                     OutlinedTextField(
                         value = pendingNote,
                         onValueChange = { pendingNote = it },
-                        label = { Text("\${rubric.labelNote} (opcional)") },
+                        label = { Text(if (movementMode == "expense") "Nota / Comprobante (opcional)" else "\${rubric.labelNote} (opcional)") },
                         shape = RoundedCornerShape(10.dp),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        Button(onClick = { confirmAndSaveSale() }, shape = RoundedCornerShape(10.dp), modifier = Modifier.weight(1f)) {
+                        Button(
+                            onClick = { confirmAndSaveMovement() },
+                            colors = if (movementMode == "expense") ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error) else ButtonDefaults.buttonColors(),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
                             Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Text("  Guardar venta")
+                            Text(if (movementMode == "expense") "  Guardar egreso" else "  Guardar venta")
                         }
                         OutlinedButton(
                             shape = RoundedCornerShape(10.dp),
                             onClick = {
                                 hasPendingSale = false
+                                pendingBarcode = null
                                 errorMessage = null
                             }
                         ) { Text("Descartar") }
@@ -2435,7 +2949,9 @@ fun ShiftPosScreen(
                 OutlinedTextField(
                     value = voiceDraft,
                     onValueChange = { voiceDraft = it },
-                    label = { Text("O escribe ej. \${rubric.voiceExamples.first()}") },
+                    label = {
+                        Text(if (movementMode == "expense") "Ej. pago gaseosa 200" else "O escribe ej. \${rubric.voiceExamples.first()}")
+                    },
                     shape = RoundedCornerShape(12.dp),
                     singleLine = true,
                     modifier = Modifier.weight(1f)
@@ -2452,7 +2968,7 @@ fun ShiftPosScreen(
         errorMessage?.let { Text(text = it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         statusMessage?.let { Text(text = it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium) }
 
-        if (savedSales.isEmpty()) {
+        if (timelineRows.isEmpty()) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surface,
@@ -2460,39 +2976,106 @@ fun ShiftPosScreen(
                 modifier = Modifier.weight(1f).fillMaxWidth()
             ) {
                 Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Aún no hay ventas guardadas en este turno.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Aún no hay movimientos en este turno.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         } else {
             LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(savedSales, key = { it.id.ifBlank { it.createdAt.toString() + it.itemName } }) { sale ->
-                    Card(
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = sale.itemName + (if (!sale.note.isNullOrBlank()) " · \${sale.note}" else ""),
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = "\\"\${sale.rawVoiceText}\\" · \${sale.employeeName}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                items(
+                    items = timelineRows,
+                    key = { row ->
+                        when (row) {
+                            is ShiftMovementRow.SaleRow -> "s_" + row.sale.id.ifBlank { "\${row.ts}_\${row.sale.itemName}" }
+                            is ShiftMovementRow.ExpenseRow -> "e_" + row.expense.id.ifBlank { "\${row.ts}_\${row.expense.description}" }
+                        }
+                    }
+                ) { row ->
+                    when (row) {
+                        is ShiftMovementRow.SaleRow -> {
+                            val sale = row.sale
+                            Card(
+                                shape = RoundedCornerShape(14.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = sale.itemName + (if (!sale.note.isNullOrBlank()) " · \${sale.note}" else ""),
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "\\"\${sale.rawVoiceText}\\" · \${sale.employeeName}" +
+                                                (if (sale.pendingSync) " · Pendiente nube" else ""),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Text(
+                                        text = String.format(Locale("es", "PE"), "+S/ %.2f", sale.amount),
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
                             }
-                            Text(
-                                text = String.format(Locale("es", "PE"), "S/ %.2f", sale.amount),
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
+                        }
+                        is ShiftMovementRow.ExpenseRow -> {
+                            val exp = row.expense
+                            Card(
+                                shape = RoundedCornerShape(14.dp),
+                                colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF2F2)),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.3f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = exp.description,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFF7F1D1D)
+                                        )
+                                        Text(
+                                            text = "Egreso · \${exp.category} · \${if (exp.paymentSource == "caja") "Caja" else "Externo"} · \${exp.employeeName}" +
+                                                (if (exp.pendingSync) " · Pendiente nube" else ""),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Color(0xFF991B1B)
+                                        )
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = String.format(Locale("es", "PE"), "-S/ %.2f", exp.amount),
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                        if (isOwner) {
+                                            IconButton(
+                                                onClick = {
+                                                    scope.launch {
+                                                        repository.deleteExpense(activeStore.id, exp)
+                                                    }
+                                                },
+                                                modifier = Modifier.size(32.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Delete,
+                                                    contentDescription = "Borrar egreso",
+                                                    tint = MaterialTheme.colorScheme.error,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -2513,7 +3096,10 @@ fun ShiftPosScreen(
                         openedTime = "Inicio",
                         closedTime = now,
                         saleCount = savedSales.size,
-                        totalSales = total
+                        totalSales = totalIncome,
+                        expenseCount = shiftExpenses.size,
+                        totalExpenses = totalExpenses,
+                        cashExpenses = cashExpenses
                     )
                     scope.launch {
                         shift?.id?.let { repository.closeShift(activeStore.id, it, sentWhatsapp = true, closedWithoutWhatsapp = false) }
@@ -2533,7 +3119,7 @@ fun ShiftPosScreen(
         if (!isOwner) {
             TextButton(
                 onClick = {
-                    if (savedSales.isEmpty()) {
+                    if (savedSales.isEmpty() && shiftExpenses.isEmpty()) {
                         scope.launch {
                             shift?.id?.let { repository.closeShift(activeStore.id, it, sentWhatsapp = false, closedWithoutWhatsapp = true) }
                         }
@@ -2545,7 +3131,7 @@ fun ShiftPosScreen(
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             ) {
                 Text(
-                    if (savedSales.isEmpty()) "Cerrar turno sin ventas" else "Salir sin WhatsApp (PIN dueño)",
+                    if (savedSales.isEmpty() && shiftExpenses.isEmpty()) "Cerrar turno sin movimientos" else "Salir sin WhatsApp (PIN dueño)",
                     style = MaterialTheme.typography.bodySmall
                 )
             }
@@ -2566,6 +3152,7 @@ fun ShiftPosScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
+                                    movementMode = "sale"
                                     pendingRawText = "\${rubric.labelCatalogSingular}: \${item.name}"
                                     pendingItemName = item.name
                                     pendingAmountText = String.format(Locale.US, "%.2f", item.referencePrice).removeSuffix(".00")
@@ -2664,26 +3251,35 @@ fun ShiftPosScreen(
     summary: 'Productos/Servicios progresivos con fotos opcionales, solo lectura para colaborador y edición completa para dueño.',
     content: `package pe.vozcaja.pos.ui.catalog
 
+import android.Manifest
+import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -2691,6 +3287,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -2712,10 +3309,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.launch
+import pe.vozcaja.pos.core.barcode.QrBarcodeHelper
 import pe.vozcaja.pos.core.export.ReportExportHelper
 import pe.vozcaja.pos.core.rubric.RubricCatalog
 import pe.vozcaja.pos.data.model.CatalogItem
@@ -2765,7 +3367,6 @@ fun CatalogCleanupScreen(
             .map { (key, list) -> Triple(key, list.first().itemName, list.map { it.amount }.average()) }
     }
 
-    // Formulario para crear o completar desde dictados por voz (solo dueño)
     var itemName by remember { mutableStateOf("") }
     var barcode by remember { mutableStateOf("") }
     var refPrice by remember { mutableStateOf("") }
@@ -2776,17 +3377,6 @@ fun CatalogCleanupScreen(
     var feedback by remember { mutableStateOf<String?>(null) }
     val manualStockDrafts = remember { mutableStateMapOf<String, String>() }
 
-    val createPhotoLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetContent()
-    ) { uri ->
-        if (uri != null) {
-            val encoded = ReportExportHelper.uriToCompressedBase64(context, uri)
-            if (encoded != null) photoBase64 = encoded
-            else feedback = "No se pudo leer la imagen seleccionada."
-        }
-    }
-
-    // Diálogo de edición completa (solo dueño)
     var editingItem by remember { mutableStateOf<CatalogItem?>(null) }
     var editName by remember { mutableStateOf("") }
     var editPrice by remember { mutableStateOf("") }
@@ -2796,6 +3386,61 @@ fun CatalogCleanupScreen(
     var editTrackStock by remember { mutableStateOf(false) }
     var editStockText by remember { mutableStateOf("0") }
     var deleteConfirmItem by remember { mutableStateOf<CatalogItem?>(null) }
+    var qrPreviewItem by remember { mutableStateOf<CatalogItem?>(null) }
+    var scanTarget by remember { mutableStateOf("create") }
+
+    val scanLauncher = rememberLauncherForActivityResult(ScanContract()) { res ->
+        val code = res.contents?.trim().orEmpty()
+        if (code.isNotBlank()) {
+            if (scanTarget == "edit") editBarcode = code else barcode = code
+            feedback = "Código escaneado: \$code"
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            scanLauncher.launch(
+                ScanOptions().apply {
+                    setDesiredBarcodeFormats(ScanOptions.ALL_CODE_TYPES)
+                    setPrompt("Escanea código de barras o QR")
+                    setBeepEnabled(true)
+                    setOrientationLocked(false)
+                }
+            )
+        } else {
+            feedback = "Permite el acceso a la cámara para escanear códigos."
+        }
+    }
+
+    fun startScan(target: String) {
+        scanTarget = target
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            scanLauncher.launch(
+                ScanOptions().apply {
+                    setDesiredBarcodeFormats(ScanOptions.ALL_CODE_TYPES)
+                    setPrompt("Escanea código de barras o QR")
+                    setBeepEnabled(true)
+                    setOrientationLocked(false)
+                }
+            )
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    val createPhotoLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            val encoded = ReportExportHelper.uriToCompressedBase64(context, uri)
+            if (encoded != null) photoBase64 = encoded
+            else feedback = "No se pudo leer la imagen seleccionada."
+        }
+    }
 
     val editPhotoLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
@@ -2827,18 +3472,37 @@ fun CatalogCleanupScreen(
         item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text(rubric.labelCatalog, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                TextButton(onClick = onBack) { Text("Caja") }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (catalog.any { it.barcode.isNotBlank() }) {
+                        OutlinedButton(
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            onClick = {
+                                feedback = ReportExportHelper.exportQrLabelsPdf(
+                                    context = context,
+                                    storeName = activeStore.name,
+                                    storeCode = activeStore.code,
+                                    items = catalog
+                                )
+                            }
+                        ) {
+                            Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("PDF QR", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    TextButton(onClick = onBack) { Text("Caja") }
+                }
             }
             Text(
-                text = if (isOwner) "Ordena los más vendidos poco a poco. Foto y stock son opcionales."
-                else "Solo lectura · pide al dueño editar precios, fotos o stock.",
+                text = if (isOwner) "Escanea códigos de barras de fábrica o genera códigos QR internos para bodega e imprímelos en PDF."
+                else "Solo lectura · pide al dueño editar precios, fotos, códigos o stock.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                label = { Text("Buscar \${rubric.labelCatalogSingular.lowercase()}...") },
+                label = { Text("Buscar \${rubric.labelCatalogSingular.lowercase()} o código...") },
                 shape = RoundedCornerShape(12.dp),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
@@ -2927,10 +3591,59 @@ fun CatalogCleanupScreen(
                         OutlinedTextField(
                             value = barcode,
                             onValueChange = { barcode = it },
-                            label = { Text("Código de barras / QR (opcional)") },
+                            label = { Text("Código de barras o QR interno (VC-...)") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { startScan("create") },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Escanear")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    barcode = QrBarcodeHelper.generateInternalCode(
+                                        itemName = itemName.ifBlank { rubric.labelCatalogSingular },
+                                        existingCodes = catalog.map { it.barcode }
+                                    )
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Generar QR")
+                            }
+                        }
+                        if (barcode.isNotBlank()) {
+                            val qrBmp = remember(barcode) {
+                                QrBarcodeHelper.encodeQrBitmap(barcode, 140)?.asImageBitmap()
+                            }
+                            if (qrBmp != null) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color(0xFFF8FAFC))
+                                        .padding(8.dp)
+                                ) {
+                                    Image(bitmap = qrBmp, contentDescription = barcode, modifier = Modifier.size(56.dp))
+                                    Column {
+                                        Text(
+                                            text = if (QrBarcodeHelper.isInternalQrCode(barcode)) "QR interno listo" else "Código vinculado",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(barcode, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                                    }
+                                }
+                            }
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Checkbox(checked = trackStock, onCheckedChange = { trackStock = it })
@@ -2968,7 +3681,6 @@ fun CatalogCleanupScreen(
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) { Text("Guardar") }
-                        feedback?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
                     }
                 }
             }
@@ -3000,6 +3712,9 @@ fun CatalogCleanupScreen(
             val thumb = remember(item.photoBase64) {
                 ReportExportHelper.decodeBase64Bitmap(item.photoBase64)?.asImageBitmap()
             }
+            val qrThumb = remember(item.barcode) {
+                if (item.barcode.isNotBlank()) QrBarcodeHelper.encodeQrBitmap(item.barcode, 96)?.asImageBitmap() else null
+            }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -3016,21 +3731,42 @@ fun CatalogCleanupScreen(
                                 .clip(RoundedCornerShape(8.dp))
                         )
                         Spacer(modifier = Modifier.size(10.dp))
+                    } else if (qrThumb != null) {
+                        Image(
+                            bitmap = qrThumb,
+                            contentDescription = item.barcode,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { qrPreviewItem = item }
+                        )
+                        Spacer(modifier = Modifier.size(10.dp))
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(item.name, fontWeight = FontWeight.Medium)
                         Text(
                             String.format(Locale("es", "PE"), "S/ %.2f", item.referencePrice) +
+                                (if (item.barcode.isNotBlank()) " · \${item.barcode}" else "") +
                                 (if (!item.note.isNullOrBlank()) " · \${item.note}" else ""),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Text(
-                        text = if (item.trackStock) "Stock: \${item.stock}" else "Sin stock",
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (item.trackStock && item.stock <= item.lowStockThreshold) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
-                    )
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = if (item.trackStock) "Stock: \${item.stock}" else "Sin stock",
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (item.trackStock && item.stock <= item.lowStockThreshold) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                        )
+                        if (item.barcode.isNotBlank()) {
+                            Text(
+                                text = "Ver QR",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.clickable { qrPreviewItem = item }
+                            )
+                        }
+                    }
                 }
                 if (isOwner) {
                     Row(
@@ -3075,13 +3811,39 @@ fun CatalogCleanupScreen(
                             Spacer(modifier = Modifier.weight(1f))
                         }
                         TextButton(onClick = { openEditor(item) }) {
-                            Text("Editar")
+                            Text("Editar / QR")
                         }
                     }
                 }
             }
             HorizontalDivider()
         }
+    }
+
+    qrPreviewItem?.let { item ->
+        val bigQr = remember(item.barcode) {
+            QrBarcodeHelper.encodeQrBitmap(item.barcode, 360)?.asImageBitmap()
+        }
+        AlertDialog(
+            onDismissRequest = { qrPreviewItem = null },
+            title = { Text(item.name) },
+            text = {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (bigQr != null) {
+                        Image(bitmap = bigQr, contentDescription = item.barcode, modifier = Modifier.size(200.dp))
+                    }
+                    Text(item.barcode, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                    Text(String.format(Locale("es", "PE"), "Precio ref.: S/ %.2f", item.referencePrice), style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { qrPreviewItem = null }) { Text("Cerrar") }
+            }
+        )
     }
 
     if (isOwner) {
@@ -3140,10 +3902,45 @@ fun CatalogCleanupScreen(
                         OutlinedTextField(
                             value = editBarcode,
                             onValueChange = { editBarcode = it },
-                            label = { Text("Código de barras / QR (opcional)") },
+                            label = { Text("Código de barras / QR") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(onClick = { startScan("edit") }, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Escanear")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    editBarcode = QrBarcodeHelper.generateInternalCode(
+                                        itemName = editName.ifBlank { current.name },
+                                        existingCodes = catalog.map { it.barcode }
+                                    )
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Generar QR")
+                            }
+                        }
+                        if (editBarcode.isNotBlank()) {
+                            val editQrBmp = remember(editBarcode) {
+                                QrBarcodeHelper.encodeQrBitmap(editBarcode, 150)?.asImageBitmap()
+                            }
+                            if (editQrBmp != null) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Image(bitmap = editQrBmp, contentDescription = editBarcode, modifier = Modifier.size(56.dp))
+                                    Text(editBarcode, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                                }
+                            }
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -3247,9 +4044,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -3258,7 +4058,10 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -3274,15 +4077,20 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import pe.vozcaja.pos.core.export.ReportExportHelper
 import pe.vozcaja.pos.core.rubric.RubricCatalog
 import pe.vozcaja.pos.core.whatsapp.WhatsappShareHelper
+import pe.vozcaja.pos.data.model.Expense
+import pe.vozcaja.pos.data.model.Sale
 import pe.vozcaja.pos.data.model.Store
 import pe.vozcaja.pos.data.repository.FirestoreRepository
 import pe.vozcaja.pos.ui.theme.WhatsappGreen
@@ -3290,6 +4098,11 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+
+private sealed class HistoryMovementRow(val sortMs: Long) {
+    data class SaleItem(val sale: Sale, val ts: Long) : HistoryMovementRow(ts)
+    data class ExpenseItem(val expense: Expense, val ts: Long) : HistoryMovementRow(ts)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -3299,6 +4112,7 @@ fun HistoryScreen(
 ) {
     val activeStore = store ?: return
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val rubric = remember(activeStore.rubricId, activeStore.category) {
         RubricCatalog.resolveForStore(activeStore.rubricId, activeStore.category)
     }
@@ -3306,11 +4120,14 @@ fun HistoryScreen(
 
     val sales by remember(activeStore.id) { repository.observeStoreSales(activeStore.id) }
         .collectAsState(initial = emptyList())
+    val expenses by remember(activeStore.id) { repository.observeStoreExpenses(activeStore.id, isOwner = true) }
+        .collectAsState(initial = emptyList())
     val shifts by remember(activeStore.id) { repository.observeStoreShifts(activeStore.id) }
         .collectAsState(initial = emptyList())
 
     var rangeMode by remember { mutableIntStateOf(1) } // 0=Hoy, 1=Semana, 2=Mes, 3=Fechas
-    var subTab by remember { mutableIntStateOf(0) } // 0=Ventas, 1=Por cajero, 2=Turnos
+    var movementFilter by remember { mutableIntStateOf(0) } // 0=Todos, 1=Ingresos, 2=Egresos
+    var subTab by remember { mutableIntStateOf(0) } // 0=Movimientos, 1=Por cajero, 2=Turnos
     var staffFilter by remember { mutableStateOf("all") }
     var staffMenuOpen by remember { mutableStateOf(false) }
     var exportFeedback by remember { mutableStateOf<String?>(null) }
@@ -3347,8 +4164,8 @@ fun HistoryScreen(
         Triple(start, end, title)
     }
 
-    val staffOptions = remember(sales, shifts) {
-        (sales.map { it.employeeName } + shifts.map { it.employeeName })
+    val staffOptions = remember(sales, expenses, shifts) {
+        (sales.map { it.employeeName } + expenses.map { it.employeeName } + shifts.map { it.employeeName })
             .map { it.ifBlank { "Dueño" } }
             .distinct()
             .sorted()
@@ -3364,6 +4181,13 @@ fun HistoryScreen(
         if (staffFilter == "all") dateFilteredSales
         else dateFilteredSales.filter { it.employeeName.ifBlank { "Dueño" } == staffFilter }
     }
+    val filteredExpenses = remember(expenses, startMs, endMs, staffFilter) {
+        expenses.filter {
+            val ms = it.createdAt?.toDate()?.time ?: System.currentTimeMillis()
+            val matchStaff = staffFilter == "all" || it.employeeName.ifBlank { "Dueño" } == staffFilter
+            ms in startMs..endMs && matchStaff
+        }
+    }
     val filteredShifts = remember(shifts, startMs, endMs, staffFilter) {
         shifts.filter {
             val ms = it.openedAt?.toDate()?.time ?: System.currentTimeMillis()
@@ -3371,11 +4195,24 @@ fun HistoryScreen(
             ms in startMs..endMs && matchStaff
         }
     }
+
+    val movementRows = remember(filteredSales, filteredExpenses, movementFilter) {
+        val list = mutableListOf<HistoryMovementRow>()
+        if (movementFilter == 0 || movementFilter == 1) {
+            filteredSales.forEach { s -> list.add(HistoryMovementRow.SaleItem(s, s.createdAt?.toDate()?.time ?: 0L)) }
+        }
+        if (movementFilter == 0 || movementFilter == 2) {
+            filteredExpenses.forEach { e -> list.add(HistoryMovementRow.ExpenseItem(e, e.createdAt?.toDate()?.time ?: 0L)) }
+        }
+        list.sortedByDescending { it.sortMs }
+    }
+
     val cashierSummary = remember(dateFilteredSales) {
         ReportExportHelper.buildCashierSummary(dateFilteredSales)
     }
-    val total = filteredSales.sumOf { it.amount }
-    val avg = if (filteredSales.isNotEmpty()) total / filteredSales.size else 0.0
+    val totalIncome = filteredSales.sumOf { it.amount }
+    val totalExpenses = filteredExpenses.sumOf { it.amount }
+    val netBalance = totalIncome - totalExpenses
 
     fun pickDate(initialMs: Long, onPicked: (Long) -> Unit) {
         val cal = Calendar.getInstance().apply { timeInMillis = initialMs }
@@ -3420,7 +4257,8 @@ fun HistoryScreen(
                             staffLabel = staffShortLabel,
                             staffFilterLabel = if (staffFilter == "all") "Todos" else staffFilter,
                             sales = filteredSales,
-                            summary = cashierSummary
+                            summary = cashierSummary,
+                            expenses = filteredExpenses
                         )
                     }
                 ) { Text("Excel") }
@@ -3436,7 +4274,8 @@ fun HistoryScreen(
                             staffLabel = staffShortLabel,
                             staffFilterLabel = if (staffFilter == "all") "Todos" else staffFilter,
                             sales = filteredSales,
-                            summary = cashierSummary
+                            summary = cashierSummary,
+                            expenses = filteredExpenses
                         )
                     }
                 ) { Text("PDF") }
@@ -3447,8 +4286,9 @@ fun HistoryScreen(
                     onClick = {
                         val summary = "*Reporte \${activeStore.name}* (\${activeStore.code})\\n" +
                             "Periodo: \$label\\n" +
-                            "Total: \${String.format(Locale("es", "PE"), "S/ %.2f", total)}\\n" +
-                            "Ventas: \${filteredSales.size} · Prom: \${String.format(Locale("es", "PE"), "S/ %.2f", avg)}"
+                            "Ingresos (\${filteredSales.size}): +\${String.format(Locale("es", "PE"), "S/ %.2f", totalIncome)}\\n" +
+                            "Egresos (\${filteredExpenses.size}): -\${String.format(Locale("es", "PE"), "S/ %.2f", totalExpenses)}\\n" +
+                            "Balance neto: *\${String.format(Locale("es", "PE"), "S/ %.2f", netBalance)}*"
                         WhatsappShareHelper.openWhatsappChat(context, activeStore.whatsapp, summary)
                     }
                 ) { Text("WhatsApp") }
@@ -3512,26 +4352,26 @@ fun HistoryScreen(
             }
         }
 
+        // KPIs separados: Ingresos | Egresos | Balance neto
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             Card(
                 shape = RoundedCornerShape(14.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                modifier = Modifier.weight(1.2f)
+                modifier = Modifier.weight(1f)
             ) {
                 Column(modifier = Modifier.padding(10.dp)) {
-                    Text("Total", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                    Text(String.format(Locale("es", "PE"), "S/ %.2f", total), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    Text("Ingresos (\${filteredSales.size})", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                    Text(String.format(Locale("es", "PE"), "S/ %.2f", totalIncome), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 }
             }
             Card(
                 shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier.weight(0.8f)
+                colors = CardDefaults.cardColors(containerColor = Color(0xFFFEE2E2)),
+                modifier = Modifier.weight(1f)
             ) {
                 Column(modifier = Modifier.padding(10.dp)) {
-                    Text("Ventas", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("\${filteredSales.size}", fontWeight = FontWeight.Bold)
+                    Text("Egresos (\${filteredExpenses.size})", style = MaterialTheme.typography.labelSmall, color = Color(0xFF991B1B))
+                    Text(String.format(Locale("es", "PE"), "-S/ %.2f", totalExpenses), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.error)
                 }
             }
             Card(
@@ -3541,33 +4381,108 @@ fun HistoryScreen(
                 modifier = Modifier.weight(1f)
             ) {
                 Column(modifier = Modifier.padding(10.dp)) {
-                    Text("Promedio", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(String.format(Locale("es", "PE"), "S/ %.2f", avg), fontWeight = FontWeight.Bold)
+                    Text("Balance neto", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(String.format(Locale("es", "PE"), "S/ %.2f", netBalance), fontWeight = FontWeight.Bold)
                 }
             }
         }
 
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            FilterChip(
+                selected = movementFilter == 0,
+                onClick = { movementFilter = 0 },
+                label = { Text("Todos", style = MaterialTheme.typography.labelSmall) },
+                modifier = Modifier.weight(1f)
+            )
+            FilterChip(
+                selected = movementFilter == 1,
+                onClick = { movementFilter = 1 },
+                label = { Text("Ingresos", style = MaterialTheme.typography.labelSmall) },
+                modifier = Modifier.weight(1f)
+            )
+            FilterChip(
+                selected = movementFilter == 2,
+                onClick = { movementFilter = 2 },
+                label = { Text("Egresos", style = MaterialTheme.typography.labelSmall) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+
         TabRow(selectedTabIndex = subTab) {
-            Tab(selected = subTab == 0, onClick = { subTab = 0 }, text = { Text("Ventas (\${filteredSales.size})") })
+            val movTitle = when (movementFilter) {
+                1 -> "Ingresos (\${filteredSales.size})"
+                2 -> "Egresos (\${filteredExpenses.size})"
+                else -> "Mov. (\${filteredSales.size + filteredExpenses.size})"
+            }
+            Tab(selected = subTab == 0, onClick = { subTab = 0 }, text = { Text(movTitle) })
             Tab(selected = subTab == 1, onClick = { subTab = 1 }, text = { Text("Por \${staffShortLabel.lowercase()}") })
             Tab(selected = subTab == 2, onClick = { subTab = 2 }, text = { Text("Turnos (\${filteredShifts.size})") })
         }
 
         LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             when (subTab) {
-                0 -> items(filteredSales, key = { it.id }) { sale ->
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(sale.itemName, fontWeight = FontWeight.Medium)
-                            Text(
-                                "\${sale.employeeName} · \${sale.createdAt?.toDate()?.let { dateTimeFmt.format(it) }.orEmpty()}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                0 -> items(
+                    items = movementRows,
+                    key = { row ->
+                        when (row) {
+                            is HistoryMovementRow.SaleItem -> "hs_" + row.sale.id.ifBlank { "\${row.ts}_\${row.sale.itemName}" }
+                            is HistoryMovementRow.ExpenseItem -> "he_" + row.expense.id.ifBlank { "\${row.ts}_\${row.expense.description}" }
                         }
-                        Text(String.format(Locale("es", "PE"), "S/ %.2f", sale.amount), fontWeight = FontWeight.SemiBold)
                     }
-                    HorizontalDivider(modifier = Modifier.padding(top = 6.dp))
+                ) { row ->
+                    when (row) {
+                        is HistoryMovementRow.SaleItem -> {
+                            val sale = row.sale
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(sale.itemName, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        "Ingreso · \${sale.employeeName} · \${sale.createdAt?.toDate()?.let { dateTimeFmt.format(it) }.orEmpty()}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Text(
+                                    text = String.format(Locale("es", "PE"), "+S/ %.2f", sale.amount),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            HorizontalDivider(modifier = Modifier.padding(top = 6.dp))
+                        }
+                        is HistoryMovementRow.ExpenseItem -> {
+                            val exp = row.expense
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(exp.description, fontWeight = FontWeight.Medium, color = Color(0xFF7F1D1D))
+                                    Text(
+                                        "Egreso · \${exp.category} (\${exp.paymentSource}) · \${exp.employeeName} · \${exp.createdAt?.toDate()?.let { dateTimeFmt.format(it) }.orEmpty()}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color(0xFF991B1B)
+                                    )
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = String.format(Locale("es", "PE"), "-S/ %.2f", exp.amount),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                    IconButton(
+                                        onClick = { scope.launch { repository.deleteExpense(activeStore.id, exp) } },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Delete,
+                                            contentDescription = "Borrar egreso",
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            HorizontalDivider(modifier = Modifier.padding(top = 6.dp))
+                        }
+                    }
                 }
                 1 -> items(cashierSummary, key = { it.employeeName }) { row ->
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
@@ -3590,7 +4505,7 @@ fun HistoryScreen(
                             TextButton(onClick = {
                                 staffFilter = row.employeeName
                                 subTab = 0
-                            }) { Text("Ver sus ventas") }
+                            }) { Text("Ver sus movimientos") }
                         }
                     }
                     HorizontalDivider()
@@ -3600,7 +4515,7 @@ fun HistoryScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(sh.employeeName, fontWeight = FontWeight.Medium)
                             Text(
-                                text = "\${sh.saleCount} ventas · " + when {
+                                text = "\${sh.saleCount} vts / \${sh.expenseCount} egr · " + when {
                                     sh.closedAt == null -> "Abierto"
                                     sh.sentWhatsapp -> "Enviado WhatsApp"
                                     else -> "Cerrado sin WhatsApp"
@@ -3609,7 +4524,12 @@ fun HistoryScreen(
                                 color = if (sh.closedAt != null && !sh.sentWhatsapp) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Text(String.format(Locale("es", "PE"), "S/ %.2f", sh.totalSales), fontWeight = FontWeight.SemiBold)
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(String.format(Locale("es", "PE"), "+S/ %.2f", sh.totalSales), fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                            if (sh.totalExpenses > 0) {
+                                Text(String.format(Locale("es", "PE"), "-S/ %.2f", sh.totalExpenses), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                            }
+                        }
                     }
                     HorizontalDivider(modifier = Modifier.padding(top = 6.dp))
                 }
@@ -3693,6 +4613,21 @@ fun AdminDashboardScreen(
                     onClick = { confirmWipeAll = true },
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
                 ) { Text("Vaciar") }
+            }
+        }
+
+        if (!repository.isUsingPlaceholderFirebase() && !repository.isCurrentEmailVerified()) {
+            OutlinedButton(
+                onClick = {
+                    scope.launch {
+                        repository.sendOwnerVerificationEmail()
+                            .onSuccess { adminFeedback = it }
+                            .onFailure { adminFeedback = it.message ?: "No se pudo enviar verificación." }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Verificar mi correo Gmail para ver todas las tiendas")
             }
         }
 
