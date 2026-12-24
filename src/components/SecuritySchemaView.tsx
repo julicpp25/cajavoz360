@@ -22,9 +22,19 @@ const SCHEMA_ROWS = [
     access: 'Resuelve codigoTienda único antes de autenticar turno del colaborador',
   },
   {
+    collection: 'staffLookup/{lookupId}',
+    fields: 'storeId, storeCode, employeeId, staffEmail, active',
+    access: 'Índice SHA-256 sin listar · Permite autenticar al colaborador en Firebase Auth',
+  },
+  {
+    collection: 'stores/{storeId}/staff/{staffUid}',
+    fields: 'employeeId, role, active, updatedAt',
+    access: 'Control RBAC real en servidor para ventas/turnos sin errores de permisos',
+  },
+  {
     collection: 'stores/{storeId}/employees/{empId}',
-    fields: 'name, pinHash, active, createdAt',
-    access: 'Sin PIN en texto plano · Gestión dueño/admin',
+    fields: 'name, role, staffUid, staffEmail, pinHash, active, createdAt, updatedAt',
+    access: 'Edición, cambio de PIN y baja por dueño · Al eliminar NO borra ventas ni turnos',
   },
   {
     collection: 'stores/{storeId}/shifts/{shiftId}',

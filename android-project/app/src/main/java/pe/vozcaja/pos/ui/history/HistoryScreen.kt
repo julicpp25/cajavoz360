@@ -1,6 +1,8 @@
 package pe.vozcaja.pos.ui.history
 
 import android.app.DatePickerDialog
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -9,8 +11,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -42,6 +47,7 @@ import pe.vozcaja.pos.core.rubric.RubricCatalog
 import pe.vozcaja.pos.core.whatsapp.WhatsappShareHelper
 import pe.vozcaja.pos.data.model.Store
 import pe.vozcaja.pos.data.repository.FirestoreRepository
+import pe.vozcaja.pos.ui.theme.WhatsappGreen
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -148,7 +154,10 @@ fun HistoryScreen(
     }
 
     Column(
-        modifier = Modifier.fillMaxSize().padding(18.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
@@ -162,6 +171,7 @@ fun HistoryScreen(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                 OutlinedButton(
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1f),
                     onClick = {
                         exportFeedback = ReportExportHelper.exportSalesCsv(
@@ -177,6 +187,7 @@ fun HistoryScreen(
                     }
                 ) { Text("Excel") }
                 OutlinedButton(
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1f),
                     onClick = {
                         exportFeedback = ReportExportHelper.exportSalesPdf(
@@ -192,6 +203,8 @@ fun HistoryScreen(
                     }
                 ) { Text("PDF") }
                 Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = WhatsappGreen),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1f),
                     onClick = {
                         val summary = "*Reporte ${activeStore.name}* (${activeStore.code})\n" +
@@ -262,21 +275,35 @@ fun HistoryScreen(
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            Card(modifier = Modifier.weight(1.2f)) {
+            Card(
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                modifier = Modifier.weight(1.2f)
+            ) {
                 Column(modifier = Modifier.padding(10.dp)) {
-                    Text("Total", style = MaterialTheme.typography.bodySmall)
-                    Text(String.format(Locale("es", "PE"), "S/ %.2f", total), fontWeight = FontWeight.Bold)
+                    Text("Total", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                    Text(String.format(Locale("es", "PE"), "S/ %.2f", total), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 }
             }
-            Card(modifier = Modifier.weight(0.8f)) {
+            Card(
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.weight(0.8f)
+            ) {
                 Column(modifier = Modifier.padding(10.dp)) {
-                    Text("Ventas", style = MaterialTheme.typography.bodySmall)
+                    Text("Ventas", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("${filteredSales.size}", fontWeight = FontWeight.Bold)
                 }
             }
-            Card(modifier = Modifier.weight(1f)) {
+            Card(
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.weight(1f)
+            ) {
                 Column(modifier = Modifier.padding(10.dp)) {
-                    Text("Promedio", style = MaterialTheme.typography.bodySmall)
+                    Text("Promedio", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(String.format(Locale("es", "PE"), "S/ %.2f", avg), fontWeight = FontWeight.Bold)
                 }
             }

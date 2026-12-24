@@ -8,12 +8,15 @@ import pe.vozcaja.pos.core.rubric.RubricCatalog
 
 val BrandEmerald = Color(0xFF0E7C5B)
 val BrandEmeraldSoft = Color(0xFFECF7F3)
+val BrandIndigo = Color(0xFF2563EB)
+val BrandIndigoSoft = Color(0xFFEFF5FF)
 val SlateInk = Color(0xFF0F172A)
 val SlateMuted = Color(0xFF526071)
-val NeutralCanvas = Color(0xFFF5F6F8)
-val Hairline = Color(0xFFE2E6EC)
-val StatusDanger = Color(0xFFB91C1C)
-val StatusWarning = Color(0xFFB45309)
+val NeutralCanvas = Color(0xFFF3F6FB)
+val Hairline = Color(0xFFDCE3EE)
+val StatusDanger = Color(0xFFDC2626)
+val StatusWarning = Color(0xFFD97706)
+val WhatsappGreen = Color(0xFF16A34A)
 
 private fun parseHexColor(hex: String?, fallback: Color): Color {
     if (hex.isNullOrBlank()) return fallback
@@ -36,11 +39,15 @@ fun VozCajaTheme(
         onPrimary = Color.White,
         primaryContainer = softColor,
         onPrimaryContainer = primaryColor,
+        secondary = BrandIndigo,
+        onSecondary = Color.White,
+        secondaryContainer = BrandIndigoSoft,
+        onSecondaryContainer = BrandIndigo,
         background = NeutralCanvas,
         onBackground = SlateInk,
         surface = Color.White,
         onSurface = SlateInk,
-        surfaceVariant = Color(0xFFEEF1F4),
+        surfaceVariant = Color(0xFFEAF0F7),
         onSurfaceVariant = SlateMuted,
         outline = Hairline,
         error = StatusDanger

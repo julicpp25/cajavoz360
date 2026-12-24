@@ -6,10 +6,12 @@
 - `pinHash` must match PBKDF2 format `^pbkdf2\$[0-9]{5,7}\$[0-9a-f]{32}\$[0-9a-f]{64}$`.
 - Owners cannot alter `licenseStatus`, `licensePlan`, `isAdminBlocked`, `ownerUid`, `ownerEmail`, or `code`.
 - `isSuperAdmin()` email check strictly enforces `request.auth.token.email_verified == true`.
-- Every subcollection (`employees`, `shifts`, `sales`, `catalog`) checks the parent `/stores/{storeId}` via Master Gate (`isStoreOwner(storeId)` or `isSuperAdmin()`).
+- Every subcollection (`employees`, `staff`, `shifts`, `sales`, `catalog`) checks the parent `/stores/{storeId}` via Master Gate (`isStoreOwner(storeId)`, `isActiveStaff(storeId)`, or `isSuperAdmin()`).
+- Collaborators authenticate via Firebase Auth (`staff/{staffUid}` linked to `employees/{empId}`) resolved by SHA-256 hashed `staffLookup/{lookupId}`; `staffLookup` never exposes PII or `allow list`.
+- Deleting a collaborator removes `employees/{empId}`, `staff/{staffUid}`, and `staffLookup/{lookupId}` only; `sales` and `shifts` delete stays locked to `isSuperAdmin()`.
 - Store creation checks `config/trial` atomically if it exists, preventing deadlock on a brand-new empty Firestore database.
 - Product thumbnails (`photoBase64` / `photoUrl`) are bounded to `<= 120000` characters (~90 KB) to prevent oversized document attacks.
-- All `allow list` queries enforce `resource.data.ownerUid == request.auth.uid` (or parent store ownership).
+- All `allow list` queries enforce `resource.data.ownerUid == request.auth.uid` (or parent store ownership / active staff membership).
 
 ## 2. Dirty Dozen Attack Payloads (Must Return PERMISSION_DENIED)
 1. **Identity Spoofing on Store Create**: Create `/stores/s1` with `ownerUid: "victim_uid"`.

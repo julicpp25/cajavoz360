@@ -45,9 +45,13 @@ data class Store(
 data class Employee(
     val id: String = "",
     val name: String = "",
+    val role: String = "Cajero",
     val pinHash: String = "",
     val active: Boolean = true,
-    val createdAt: Timestamp? = null
+    val staffUid: String = "",
+    val staffEmail: String = "",
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
 )
 
 data class Shift(

@@ -11,9 +11,11 @@ import android.provider.Settings
 import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -33,6 +35,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -40,6 +43,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -53,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -70,6 +75,8 @@ import pe.vozcaja.pos.core.whatsapp.WhatsappShareHelper
 import pe.vozcaja.pos.data.model.Shift
 import pe.vozcaja.pos.data.model.Store
 import pe.vozcaja.pos.data.repository.FirestoreRepository
+import pe.vozcaja.pos.ui.theme.BrandIndigo
+import pe.vozcaja.pos.ui.theme.WhatsappGreen
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -225,16 +232,17 @@ fun ShiftPosScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 20.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .background(MaterialTheme.colorScheme.background)
+            .padding(horizontal = 18.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         if (!online) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .background(Color(0xFFFFFBEB))
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -253,82 +261,129 @@ fun ShiftPosScreen(
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        // Balance Hero Card con degradado vivo del rubro
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp))
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(
+                            MaterialTheme.colorScheme.primary,
+                            BrandIndigo
+                        )
+                    )
+                )
+                .padding(horizontal = 18.dp, vertical = 16.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(activeStore.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = activeStore.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                        Text(
+                            text = "${rubric.labelStaff}: ${shift?.employeeName ?: "Dueño"} · ${savedSales.size} ventas",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.85f)
+                        )
+                    }
+                    OutlinedButton(
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        onClick = { if (savedCatalog.isNotEmpty()) quickPickOpen = true else onOpenCatalog() }
+                    ) {
+                        Text(rubric.labelCatalog, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
                 Text(
-                    text = "${rubric.labelStaff}: ${shift?.employeeName ?: "Dueño"} · ${savedSales.size} ventas",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    text = String.format(Locale("es", "PE"), "S/ %.2f", total),
+                    style = MaterialTheme.typography.displaySmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color.White
                 )
             }
-            TextButton(onClick = { if (savedCatalog.isNotEmpty()) quickPickOpen = true else onOpenCatalog() }) {
-                Text(rubric.labelCatalog)
-            }
         }
-
-        Text(
-            text = String.format(Locale("es", "PE"), "S/ %.2f", total),
-            style = MaterialTheme.typography.displaySmall,
-            fontWeight = FontWeight.Bold
-        )
 
         Column(
             modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Button(
-                onClick = {
-                    val currentlyOnline = isDeviceOnline(context)
-                    online = currentlyOnline
-                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                        // es-PE suele no tener paquete offline; sin internet pedimos modo offline con es-US
-                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (currentlyOnline) "es-PE" else "es-US")
-                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, if (currentlyOnline) "es-PE" else "es-US")
-                        if (!currentlyOnline) {
-                            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-                        }
-                        putExtra(RecognizerIntent.EXTRA_PROMPT, "Ej. ${rubric.voiceExamples.first()}")
-                    }
-                    runCatching { voiceLauncher.launch(intent) }.onFailure {
-                        errorMessage = if (!currentlyOnline) {
-                            "Sin red y sin paquete de voz offline. Descárgalo en Ajustes o elige de ${rubric.labelCatalog.lowercase()}."
-                        } else {
-                            "Voz no disponible ahora. Escribe abajo o elige de ${rubric.labelCatalog.lowercase()}."
-                        }
-                    }
-                },
-                shape = CircleShape,
-                contentPadding = PaddingValues(0.dp),
-                modifier = Modifier.size(84.dp)
+            Box(
+                modifier = Modifier
+                    .size(102.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Default.Mic, contentDescription = "Dictar venta", modifier = Modifier.size(38.dp))
+                Button(
+                    onClick = {
+                        val currentlyOnline = isDeviceOnline(context)
+                        online = currentlyOnline
+                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (currentlyOnline) "es-PE" else "es-US")
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, if (currentlyOnline) "es-PE" else "es-US")
+                            if (!currentlyOnline) {
+                                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                            }
+                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Ej. ${rubric.voiceExamples.first()}")
+                        }
+                        runCatching { voiceLauncher.launch(intent) }.onFailure {
+                            errorMessage = if (!currentlyOnline) {
+                                "Sin red y sin paquete de voz offline. Descárgalo en Ajustes o elige de ${rubric.labelCatalog.lowercase()}."
+                            } else {
+                                "Voz no disponible ahora. Escribe abajo o elige de ${rubric.labelCatalog.lowercase()}."
+                            }
+                        }
+                    },
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(0.dp),
+                    modifier = Modifier.size(82.dp)
+                ) {
+                    Icon(Icons.Default.Mic, contentDescription = "Dictar venta", modifier = Modifier.size(38.dp))
+                }
             }
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "Toca para dictar (ej. \"${rubric.voiceExamples.first()}\")",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                modifier = Modifier.clickable { loadForConfirmation(rubric.voiceExamples.first()) }
+            ) {
+                Text(
+                    text = "Toca mic o prueba: \"${rubric.voiceExamples.first()}\"",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                )
+            }
         }
 
         if (hasPendingSale) {
             Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Verifica antes de guardar", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text("Verifica antes de guardar", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedTextField(
                             value = pendingItemName,
                             onValueChange = { pendingItemName = it },
                             label = { Text(rubric.labelCatalogSingular) },
+                            shape = RoundedCornerShape(10.dp),
                             singleLine = true,
                             modifier = Modifier.weight(1.4f)
                         )
@@ -336,6 +391,7 @@ fun ShiftPosScreen(
                             value = pendingAmountText,
                             onValueChange = { pendingAmountText = it },
                             label = { Text("S/") },
+                            shape = RoundedCornerShape(10.dp),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
                             modifier = Modifier.weight(0.8f)
@@ -345,18 +401,22 @@ fun ShiftPosScreen(
                         value = pendingNote,
                         onValueChange = { pendingNote = it },
                         label = { Text("${rubric.labelNote} (opcional)") },
+                        shape = RoundedCornerShape(10.dp),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        Button(onClick = { confirmAndSaveSale() }, modifier = Modifier.weight(1f)) {
+                        Button(onClick = { confirmAndSaveSale() }, shape = RoundedCornerShape(10.dp), modifier = Modifier.weight(1f)) {
                             Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                             Text("  Guardar venta")
                         }
-                        OutlinedButton(onClick = {
-                            hasPendingSale = false
-                            errorMessage = null
-                        }) { Text("Descartar") }
+                        OutlinedButton(
+                            shape = RoundedCornerShape(10.dp),
+                            onClick = {
+                                hasPendingSale = false
+                                errorMessage = null
+                            }
+                        ) { Text("Descartar") }
                     }
                 }
             }
@@ -366,44 +426,65 @@ fun ShiftPosScreen(
                     value = voiceDraft,
                     onValueChange = { voiceDraft = it },
                     label = { Text("O escribe ej. ${rubric.voiceExamples.first()}") },
+                    shape = RoundedCornerShape(12.dp),
                     singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
-                OutlinedButton(
+                Button(
                     onClick = { loadForConfirmation(voiceDraft) },
                     enabled = voiceDraft.isNotBlank(),
-                    modifier = Modifier.height(52.dp)
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.height(54.dp)
                 ) { Text("Revisar") }
             }
         }
 
         errorMessage?.let { Text(text = it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-        statusMessage?.let { Text(text = it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall) }
-
-        HorizontalDivider()
+        statusMessage?.let { Text(text = it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium) }
 
         if (savedSales.isEmpty()) {
-            Column(modifier = Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("Aún no hay ventas guardadas en este turno.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.weight(1f).fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Aún no hay ventas guardadas en este turno.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         } else {
-            LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(savedSales, key = { it.id.ifBlank { it.createdAt.toString() + it.itemName } }) { sale ->
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f)) {
+                    Card(
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = sale.itemName + (if (!sale.note.isNullOrBlank()) " · ${sale.note}" else ""),
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "\"${sale.rawVoiceText}\" · ${sale.employeeName}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                             Text(
-                                text = sale.itemName + (if (!sale.note.isNullOrBlank()) " · ${sale.note}" else ""),
-                                fontWeight = FontWeight.Medium
-                            )
-                            Text(
-                                text = "\"${sale.rawVoiceText}\" · ${sale.employeeName}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = String.format(Locale("es", "PE"), "S/ %.2f", sale.amount),
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
                             )
                         }
-                        Text(String.format(Locale("es", "PE"), "S/ %.2f", sale.amount), fontWeight = FontWeight.SemiBold)
                     }
-                    HorizontalDivider(modifier = Modifier.padding(top = 6.dp))
                 }
             }
         }
@@ -411,6 +492,8 @@ fun ShiftPosScreen(
         // Control de cierre: el colaborador solo cierra enviando resumen por WhatsApp (o PIN del dueño si falla WhatsApp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             Button(
+                colors = ButtonDefaults.buttonColors(containerColor = WhatsappGreen),
+                shape = RoundedCornerShape(14.dp),
                 onClick = {
                     val now = SimpleDateFormat("HH:mm", Locale("es", "PE")).format(Date())
                     val text = WhatsappShareHelper.buildShiftSummaryText(
@@ -430,10 +513,10 @@ fun ShiftPosScreen(
                 },
                 modifier = Modifier.weight(1f)
             ) {
-                Text(if (isOwner) "Cerrar y WhatsApp" else "Cerrar turno y enviar por WhatsApp")
+                Text(if (isOwner) "Cerrar y WhatsApp" else "Cerrar turno y enviar por WhatsApp", fontWeight = FontWeight.Bold)
             }
             if (isOwner) {
-                OutlinedButton(onClick = onLogout) { Text("Salir") }
+                OutlinedButton(shape = RoundedCornerShape(14.dp), onClick = onLogout) { Text("Salir") }
             }
         }
 

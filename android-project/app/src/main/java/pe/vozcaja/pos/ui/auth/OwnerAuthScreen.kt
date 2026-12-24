@@ -271,17 +271,40 @@ fun OwnerAuthScreen(
         )
 
         state.infoMessage?.let { info ->
-            Text(text = info, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+            androidx.compose.material3.Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = info,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
         }
 
         state.errorMessage?.let { error ->
-            Text(text = error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            androidx.compose.material3.Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.error.copy(alpha = 0.1f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = error,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(6.dp))
 
         Button(
             enabled = !state.loading,
+            shape = RoundedCornerShape(14.dp),
             onClick = {
                 if (mode == 0) {
                     viewModel.registerOwnerStore(
@@ -301,14 +324,15 @@ fun OwnerAuthScreen(
             },
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp)
+                .height(54.dp)
         ) {
             Text(
-                when {
+                text = when {
                     state.loading -> "Ingresando..."
                     mode == 0 -> "Crear negocio y entrar"
                     else -> "Entrar a mi negocio"
-                }
+                },
+                fontWeight = FontWeight.Bold
             )
         }
     }

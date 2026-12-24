@@ -2,6 +2,8 @@ package pe.vozcaja.pos.core.security
 
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.text.Normalizer
+import java.util.Locale
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
@@ -48,8 +50,30 @@ object PinHasher {
      * a partir de un PIN de 4-6 dígitos sin guardar jamás el PIN en texto plano.
      */
     fun deriveAuthPassword(email: String, pin: String): String {
-        val input = "vozcaja-auth-v1:${email.trim().lowercase()}:${pin.trim()}"
+        val input = "vozcaja-auth-v1:${email.trim().lowercase(Locale.US)}:${pin.trim()}"
         val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        return digest.toHex()
+    }
+
+    /**
+     * Normaliza el nombre del colaborador para búsquedas sin distinguir tildes ni mayúsculas.
+     */
+    fun normalizeStaffName(name: String): String {
+        val nfd = Normalizer.normalize(name.trim(), Normalizer.Form.NFD)
+        return nfd
+            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .lowercase(Locale.US)
+    }
+
+    /**
+     * Genera el ID SHA-256 (64 caracteres hex) del índice staffLookup/{lookupId}
+     * sin exponer nombres ni códigos de tienda en la ruta pública.
+     */
+    fun staffLookupId(storeCode: String, employeeName: String): String {
+        val key = "${storeCode.trim().uppercase(Locale.US)}:${normalizeStaffName(employeeName)}"
+        val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8))
         return digest.toHex()
     }
 

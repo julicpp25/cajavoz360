@@ -79,11 +79,13 @@ class MainActivity : ComponentActivity() {
     name: 'PinHasher.kt',
     language: 'kotlin',
     category: 'security',
-    summary: 'Hashing PBKDF2-SHA256 con sal aleatoria y verificación en tiempo constante. Nunca almacena PIN en texto plano.',
+    summary: 'Hashing PBKDF2-SHA256 con sal aleatoria, lookup SHA-256 para colaboradores y verificación en tiempo constante. Nunca almacena PIN en texto plano.',
     content: `package pe.vozcaja.pos.core.security
 
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.text.Normalizer
+import java.util.Locale
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
@@ -130,8 +132,30 @@ object PinHasher {
      * a partir de un PIN de 4-6 dígitos sin guardar jamás el PIN en texto plano.
      */
     fun deriveAuthPassword(email: String, pin: String): String {
-        val input = "vozcaja-auth-v1:\${email.trim().lowercase()}:\${pin.trim()}"
+        val input = "vozcaja-auth-v1:\${email.trim().lowercase(Locale.US)}:\${pin.trim()}"
         val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        return digest.toHex()
+    }
+
+    /**
+     * Normaliza el nombre del colaborador para búsquedas sin distinguir tildes ni mayúsculas.
+     */
+    fun normalizeStaffName(name: String): String {
+        val nfd = Normalizer.normalize(name.trim(), Normalizer.Form.NFD)
+        return nfd
+            .replace(Regex("\\\\p{InCombiningDiacriticalMarks}+"), "")
+            .replace(Regex("\\\\s+"), " ")
+            .trim()
+            .lowercase(Locale.US)
+    }
+
+    /**
+     * Genera el ID SHA-256 (64 caracteres hex) del índice staffLookup/{lookupId}
+     * sin exponer nombres ni códigos de tienda en la ruta pública.
+     */
+    fun staffLookupId(storeCode: String, employeeName: String): String {
+        val key = "\${storeCode.trim().uppercase(Locale.US)}:\${normalizeStaffName(employeeName)}"
+        val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8))
         return digest.toHex()
     }
 
@@ -574,9 +598,13 @@ data class Store(
 data class Employee(
     val id: String = "",
     val name: String = "",
+    val role: String = "Cajero",
     val pinHash: String = "",
     val active: Boolean = true,
-    val createdAt: Timestamp? = null
+    val staffUid: String = "",
+    val staffEmail: String = "",
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
 )
 
 data class Shift(
@@ -995,9 +1023,10 @@ class GoogleAccountPicker(private val context: Context) {
     name: 'FirestoreRepository.kt',
     language: 'kotlin',
     category: 'data',
-    summary: 'Repositorio principal: transacción atómica trialCap=100, código único de tienda, turnos, ventas, Fase 2 y Panel Admin.',
+    summary: 'Repositorio principal: transacción atómica trialCap=100, acceso Auth real para colaboradores vía staffLookup, CRUD de equipo y Panel Admin.',
     content: `package pe.vozcaja.pos.data.repository
 
+import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.EmailAuthProvider
@@ -1040,8 +1069,41 @@ class FirestoreRepository(
 ) {
     private val storesRef = db.collection("stores")
     private val storeCodesRef = db.collection("storeCodes")
+    private val staffLookupRef = db.collection("staffLookup")
     private val trialConfigRef = db.collection("config").document("trial")
     private val adminsRef = db.collection("admins")
+
+    private fun getOrCreateStaffProvisionAuth(): FirebaseAuth {
+        val appName = "vozcaja_staff_provisioner"
+        val baseApp = db.app
+        val provisionApp = runCatching { FirebaseApp.getInstance(appName) }.getOrElse {
+            FirebaseApp.initializeApp(baseApp.applicationContext, baseApp.options, appName)
+        }
+        return FirebaseAuth.getInstance(provisionApp)
+    }
+
+    private suspend fun provisionStaffCredential(
+        storeCode: String,
+        employeeName: String,
+        plainPin: String
+    ): Pair<String, String> {
+        val cleanStore = storeCode.replace(Regex("[^A-Za-z0-9]"), "").lowercase(Locale.US).ifBlank { "tienda" }
+        val cleanEmp = PinHasher.normalizeStaffName(employeeName)
+            .replace(Regex("[^a-z0-9]+"), "_")
+            .trim('_')
+            .take(16)
+            .ifBlank { "staff" }
+        val staffEmail = "c_\${cleanStore}_\${cleanEmp}_\${System.currentTimeMillis()}_\${Random.nextInt(100, 999)}@staff.vozcaja.app"
+        val staffPassword = PinHasher.deriveAuthPassword(staffEmail, plainPin)
+        val provisionAuth = getOrCreateStaffProvisionAuth()
+        return try {
+            val res = provisionAuth.createUserWithEmailAndPassword(staffEmail, staffPassword).await()
+            val uid = res.user?.uid ?: error("No se pudo crear credencial de colaborador en Firebase Auth.")
+            Pair(uid, staffEmail)
+        } finally {
+            runCatching { provisionAuth.signOut() }
+        }
+    }
 
     fun isUsingPlaceholderFirebase(): Boolean {
         val projectId = runCatching { db.app.options.projectId }.getOrNull().orEmpty()
@@ -1275,20 +1337,63 @@ class FirestoreRepository(
     }
 
     /**
-     * Valida al colaborador por codigoTienda + nombre + PIN (hash PBKDF2) y abre su turno.
+     * Valida al colaborador por codigoTienda + nombre + PIN (Firebase Auth + staffLookup + staff + PBKDF2) y abre su turno.
      */
     suspend fun loginEmployeeAndOpenShift(
         storeCodeRaw: String,
         employeeName: String,
         plainPin: String
     ): Result<Pair<Store, Shift>> = runCatching {
-        if (isUsingPlaceholderFirebase()) {
-            return@runCatching LocalDemoMemory.loginEmployee(storeCodeRaw, employeeName, plainPin)
-        }
         val storeCode = storeCodeRaw.trim().uppercase(Locale.US)
+        val cleanName = employeeName.trim()
+        require(storeCode.isNotBlank()) { "Ingresa el código de tienda." }
+        require(cleanName.length >= 2) { "Ingresa tu nombre de colaborador." }
+        require(PinHasher.isValidPinFormat(plainPin)) { "El PIN debe tener entre 4 y 6 dígitos." }
+
+        if (isUsingPlaceholderFirebase()) {
+            return@runCatching LocalDemoMemory.loginEmployee(storeCode, cleanName, plainPin)
+        }
+
         val codeSnap = storeCodesRef.document(storeCode).get().await()
-        val storeId = codeSnap.getString("storeId")
-            ?: error("Código de tienda no encontrado.")
+        if (!codeSnap.exists()) {
+            error("Código de tienda no encontrado.")
+        }
+
+        val lookupId = PinHasher.staffLookupId(storeCode, cleanName)
+        val lookupSnap = staffLookupRef.document(lookupId).get().await()
+        if (!lookupSnap.exists()) {
+            error("No se encontró acceso para '$cleanName' en la tienda $storeCode. Pide al dueño revisar tu nombre o actualizar tu PIN en Mi tienda.")
+        }
+        val lookupActive = lookupSnap.getBoolean("active") ?: true
+        if (!lookupActive) {
+            error("Tu acceso de colaborador fue deshabilitado por el dueño.")
+        }
+
+        val storeId = lookupSnap.getString("storeId") ?: error("Registro de tienda incompleto.")
+        val employeeId = lookupSnap.getString("employeeId") ?: error("Registro de colaborador incompleto.")
+        val staffEmail = lookupSnap.getString("staffEmail")?.trim().orEmpty()
+        if (staffEmail.isBlank()) {
+            error("Este colaborador necesita que el dueño actualice su PIN una vez en Mi tienda.")
+        }
+
+        val authPass = PinHasher.deriveAuthPassword(staffEmail, plainPin)
+        val currentUser = auth.currentUser
+        if (currentUser != null && !currentUser.email.equals(staffEmail, ignoreCase = true)) {
+            auth.signOut()
+        }
+
+        try {
+            auth.signInWithEmailAndPassword(staffEmail, authPass).await()
+        } catch (err: FirebaseNetworkException) {
+            val offlineSameUser = auth.currentUser
+            if (offlineSameUser == null || !offlineSameUser.email.equals(staffEmail, ignoreCase = true)) {
+                throw IllegalStateException("Sin conexión a internet para validar tu acceso por primera vez.", err)
+            }
+        } catch (_: FirebaseAuthInvalidCredentialsException) {
+            throw SecurityException("PIN de colaborador incorrecto.")
+        } catch (_: FirebaseAuthInvalidUserException) {
+            error("Tu acceso fue revocado o eliminado. Solicita un nuevo alta al dueño.")
+        }
 
         val storeSnap = storesRef.document(storeId).get().await()
         val store = storeSnap.toObject(Store::class.java)?.copy(id = storeSnap.id)
@@ -1298,18 +1403,22 @@ class FirestoreRepository(
             return@runCatching Pair(store, Shift())
         }
 
-        val empQuery = storesRef.document(storeId)
+        val empDoc = storesRef.document(storeId)
             .collection("employees")
-            .whereEqualTo("active", true)
+            .document(employeeId)
             .get()
             .await()
 
-        val matchedDoc = empQuery.documents.firstOrNull { d ->
-            d.getString("name")?.equals(employeeName.trim(), ignoreCase = true) == true
-        } ?: error("Colaborador no encontrado o deshabilitado.")
+        if (!empDoc.exists()) {
+            error("Colaborador no encontrado o eliminado.")
+        }
 
-        val employee = matchedDoc.toObject(Employee::class.java)?.copy(id = matchedDoc.id)
+        val employee = empDoc.toObject(Employee::class.java)?.copy(id = empDoc.id)
             ?: error("Error al leer el colaborador.")
+
+        if (!employee.active) {
+            error("Tu acceso de colaborador fue deshabilitado por el dueño.")
+        }
 
         if (!PinHasher.verifyPin(plainPin, employee.pinHash)) {
             throw SecurityException("PIN de colaborador incorrecto.")
@@ -1381,14 +1490,14 @@ class FirestoreRepository(
             batch.set(
                 saleRef,
                 mapOf(
-                    "rawVoiceText" to rawVoiceText,
-                    "itemName" to itemName,
+                    "rawVoiceText" to rawVoiceText.take(240),
+                    "itemName" to itemName.take(120),
                     "amount" to amount,
-                    "employeeId" to employeeId,
-                    "employeeName" to employeeName,
-                    "shiftId" to shiftId,
-                    "barcode" to barcode,
-                    "note" to note,
+                    "employeeId" to employeeId.take(128),
+                    "employeeName" to employeeName.take(80),
+                    "shiftId" to shiftId.take(128),
+                    "barcode" to barcode?.take(64),
+                    "note" to note?.take(160),
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             )
@@ -1662,7 +1771,7 @@ class FirestoreRepository(
     }
 
     // ------------------------------------------------------------------
-    // Colaboradores (pestaña Mi tienda)
+    // Colaboradores (pestaña Mi tienda: crear, editar, cambiar PIN, revocar, eliminar SIN borrar ventas)
     // ------------------------------------------------------------------
     fun observeEmployees(storeId: String): Flow<List<Employee>> = callbackFlow {
         if (isUsingPlaceholderFirebase()) {
@@ -1671,44 +1780,266 @@ class FirestoreRepository(
             return@callbackFlow
         }
         val reg = storesRef.document(storeId).collection("employees")
-            .orderBy("createdAt", Query.Direction.DESCENDING)
             .addSnapshotListener { snap, _ ->
-                val list = snap?.documents?.mapNotNull { it.toObject(Employee::class.java)?.copy(id = it.id) }.orEmpty()
+                val list = snap?.documents
+                    ?.mapNotNull { it.toObject(Employee::class.java)?.copy(id = it.id) }
+                    ?.sortedByDescending { it.createdAt?.seconds ?: Long.MAX_VALUE }
+                    .orEmpty()
                 trySend(list)
             }
         awaitClose { reg.remove() }
     }
 
-    suspend fun addEmployee(storeId: String, name: String, plainPin: String): Result<Employee> = runCatching {
-        require(name.trim().length >= 2) { "Ingresa el nombre del colaborador." }
+    suspend fun addEmployee(
+        storeId: String,
+        storeCode: String,
+        name: String,
+        role: String,
+        plainPin: String
+    ): Result<Employee> = runCatching {
+        val cleanName = name.trim().take(80)
+        val cleanRole = role.trim().take(40).ifBlank { "Cajero" }
+        require(cleanName.length >= 2) { "Ingresa el nombre del colaborador." }
         require(PinHasher.isValidPinFormat(plainPin)) { "El PIN debe tener entre 4 y 6 dígitos." }
         val pinHash = PinHasher.hashPin(plainPin)
         val now = Timestamp.now()
 
         if (isUsingPlaceholderFirebase()) {
-            return@runCatching LocalDemoMemory.addEmployee(storeId, name.trim(), pinHash)
+            return@runCatching LocalDemoMemory.addEmployee(storeId, cleanName, cleanRole, pinHash)
         }
 
-        val ref = storesRef.document(storeId).collection("employees").document()
-        val emp = Employee(id = ref.id, name = name.trim(), pinHash = pinHash, active = true, createdAt = now)
-        ref.set(
-            mapOf(
-                "name" to emp.name,
-                "pinHash" to emp.pinHash,
-                "active" to true,
-                "createdAt" to FieldValue.serverTimestamp()
+        val existingDocs = storesRef.document(storeId).collection("employees").get().await()
+        val normNew = PinHasher.normalizeStaffName(cleanName)
+        if (existingDocs.documents.any {
+                PinHasher.normalizeStaffName(it.getString("name").orEmpty()) == normNew
+            }
+        ) {
+            error("Ya existe un colaborador llamado '$cleanName'. Edítalo si deseas cambiar su PIN o cargo.")
+        }
+
+        val (staffUid, staffEmail) = provisionStaffCredential(storeCode, cleanName, plainPin)
+        val empRef = storesRef.document(storeId).collection("employees").document()
+        val staffRef = storesRef.document(storeId).collection("staff").document(staffUid)
+        val lookupId = PinHasher.staffLookupId(storeCode, cleanName)
+        val lookupRef = staffLookupRef.document(lookupId)
+
+        val emp = Employee(
+            id = empRef.id,
+            name = cleanName,
+            role = cleanRole,
+            pinHash = pinHash,
+            active = true,
+            staffUid = staffUid,
+            staffEmail = staffEmail,
+            createdAt = now,
+            updatedAt = now
+        )
+
+        db.runBatch { batch ->
+            batch.set(
+                empRef,
+                mapOf(
+                    "name" to cleanName,
+                    "role" to cleanRole,
+                    "pinHash" to pinHash,
+                    "active" to true,
+                    "staffUid" to staffUid,
+                    "staffEmail" to staffEmail,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
             )
-        ).await()
+            batch.set(
+                staffRef,
+                mapOf(
+                    "employeeId" to empRef.id,
+                    "active" to true,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.set(
+                lookupRef,
+                mapOf(
+                    "storeId" to storeId,
+                    "employeeId" to empRef.id,
+                    "staffEmail" to staffEmail,
+                    "active" to true
+                )
+            )
+        }.await()
         emp
     }
 
-    suspend fun setEmployeeActive(storeId: String, employeeId: String, active: Boolean): Result<Unit> = runCatching {
+    suspend fun updateEmployee(
+        storeId: String,
+        storeCode: String,
+        employee: Employee,
+        newName: String,
+        newRole: String,
+        newPinOrNull: String?
+    ): Result<Unit> = runCatching {
+        val cleanName = newName.trim().take(80)
+        val cleanRole = newRole.trim().take(40).ifBlank { "Cajero" }
+        val cleanPin = newPinOrNull?.trim().orEmpty()
+        require(cleanName.length >= 2) { "Ingresa el nombre del colaborador." }
+        if (cleanPin.isNotEmpty()) {
+            require(PinHasher.isValidPinFormat(cleanPin)) { "El nuevo PIN debe tener entre 4 y 6 dígitos." }
+        }
+
         if (isUsingPlaceholderFirebase()) {
-            LocalDemoMemory.setEmployeeActive(storeId, employeeId, active)
+            val updatedPinHash = if (cleanPin.isNotEmpty()) PinHasher.hashPin(cleanPin) else null
+            LocalDemoMemory.updateEmployee(storeId, employee.id, cleanName, cleanRole, updatedPinHash)
             return@runCatching
         }
-        storesRef.document(storeId).collection("employees").document(employeeId)
-            .update("active", active).await()
+
+        val normOld = PinHasher.normalizeStaffName(employee.name)
+        val normNew = PinHasher.normalizeStaffName(cleanName)
+        if (normOld != normNew) {
+            val siblings = storesRef.document(storeId).collection("employees").get().await()
+            if (siblings.documents.any {
+                    it.id != employee.id &&
+                        PinHasher.normalizeStaffName(it.getString("name").orEmpty()) == normNew
+                }
+            ) {
+                error("Ya existe otro colaborador llamado '$cleanName'.")
+            }
+        }
+
+        val needsProvision = cleanPin.isNotEmpty() || employee.staffUid.isBlank() || employee.staffEmail.isBlank()
+        if (cleanPin.isEmpty() && (employee.staffUid.isBlank() || employee.staffEmail.isBlank())) {
+            error("Ingresa un PIN (4 a 6 dígitos) para habilitar el acceso de este colaborador.")
+        }
+
+        val (targetUid, targetEmail) = if (needsProvision) {
+            provisionStaffCredential(storeCode, cleanName, cleanPin)
+        } else {
+            Pair(employee.staffUid, employee.staffEmail)
+        }
+
+        val oldLookupId = PinHasher.staffLookupId(storeCode, employee.name)
+        val newLookupId = PinHasher.staffLookupId(storeCode, cleanName)
+        val oldLookupExists = if (oldLookupId != newLookupId) {
+            staffLookupRef.document(oldLookupId).get().await().exists()
+        } else false
+        val newLookupSnap = staffLookupRef.document(newLookupId).get().await()
+        val oldStaffExists = if (needsProvision && employee.staffUid.isNotBlank() && employee.staffUid != targetUid) {
+            storesRef.document(storeId).collection("staff").document(employee.staffUid).get().await().exists()
+        } else false
+
+        val empUpdate = mutableMapOf<String, Any>(
+            "name" to cleanName,
+            "role" to cleanRole,
+            "staffUid" to targetUid,
+            "staffEmail" to targetEmail,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (cleanPin.isNotEmpty()) {
+            empUpdate["pinHash"] = PinHasher.hashPin(cleanPin)
+        }
+
+        db.runBatch { batch ->
+            batch.update(storesRef.document(storeId).collection("employees").document(employee.id), empUpdate)
+
+            if (oldStaffExists) {
+                batch.delete(storesRef.document(storeId).collection("staff").document(employee.staffUid))
+            }
+            if (needsProvision) {
+                batch.set(
+                    storesRef.document(storeId).collection("staff").document(targetUid),
+                    mapOf(
+                        "employeeId" to employee.id,
+                        "active" to employee.active,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+
+            if (oldLookupExists) {
+                batch.delete(staffLookupRef.document(oldLookupId))
+            }
+            if (newLookupSnap.exists() && newLookupSnap.getString("employeeId") != employee.id) {
+                batch.delete(staffLookupRef.document(newLookupId))
+            }
+            batch.set(
+                staffLookupRef.document(newLookupId),
+                mapOf(
+                    "storeId" to storeId,
+                    "employeeId" to employee.id,
+                    "staffEmail" to targetEmail,
+                    "active" to employee.active
+                )
+            )
+        }.await()
+    }
+
+    suspend fun setEmployeeActive(
+        storeId: String,
+        storeCode: String,
+        employee: Employee,
+        active: Boolean
+    ): Result<Unit> = runCatching {
+        if (isUsingPlaceholderFirebase()) {
+            LocalDemoMemory.setEmployeeActive(storeId, employee.id, active)
+            return@runCatching
+        }
+
+        val staffExists = if (employee.staffUid.isNotBlank()) {
+            storesRef.document(storeId).collection("staff").document(employee.staffUid).get().await().exists()
+        } else false
+        val lookupId = PinHasher.staffLookupId(storeCode, employee.name)
+        val lookupExists = staffLookupRef.document(lookupId).get().await().exists()
+
+        db.runBatch { batch ->
+            batch.update(
+                storesRef.document(storeId).collection("employees").document(employee.id),
+                mapOf(
+                    "active" to active,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            if (staffExists) {
+                batch.update(
+                    storesRef.document(storeId).collection("staff").document(employee.staffUid),
+                    mapOf(
+                        "active" to active,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            if (lookupExists) {
+                batch.update(staffLookupRef.document(lookupId), mapOf("active" to active))
+            }
+        }.await()
+    }
+
+    /**
+     * Elimina el acceso y ficha del colaborador SIN borrar sus ventas ni turnos pasados.
+     */
+    suspend fun deleteEmployee(
+        storeId: String,
+        storeCode: String,
+        employee: Employee
+    ): Result<Unit> = runCatching {
+        if (isUsingPlaceholderFirebase()) {
+            LocalDemoMemory.deleteEmployee(storeId, employee.id)
+            return@runCatching
+        }
+
+        val staffExists = if (employee.staffUid.isNotBlank()) {
+            storesRef.document(storeId).collection("staff").document(employee.staffUid).get().await().exists()
+        } else false
+        val lookupId = PinHasher.staffLookupId(storeCode, employee.name)
+        val lookupExists = staffLookupRef.document(lookupId).get().await().exists()
+
+        db.runBatch { batch ->
+            batch.delete(storesRef.document(storeId).collection("employees").document(employee.id))
+            if (staffExists) {
+                batch.delete(storesRef.document(storeId).collection("staff").document(employee.staffUid))
+            }
+            if (lookupExists) {
+                batch.delete(staffLookupRef.document(lookupId))
+            }
+        }.await()
     }
 
     // ------------------------------------------------------------------
@@ -1790,8 +2121,24 @@ class FirestoreRepository(
             LocalDemoMemory.deleteStore(store.id)
             return@runCatching
         }
+        val empSnap = storesRef.document(store.id).collection("employees").limit(200).get().await()
+        val lookupDeletes = empSnap.documents.mapNotNull { doc ->
+            val empName = doc.getString("name").orEmpty()
+            if (empName.isNotBlank() && store.code.isNotBlank()) {
+                val lid = PinHasher.staffLookupId(store.code, empName)
+                if (staffLookupRef.document(lid).get().await().exists()) staffLookupRef.document(lid) else null
+            } else null
+        }
+        for (sub in listOf("employees", "staff", "shifts", "sales", "catalog")) {
+            val subSnap = storesRef.document(store.id).collection(sub).limit(200).get().await()
+            if (!subSnap.isEmpty) {
+                db.runBatch { b -> subSnap.documents.forEach { b.delete(it.reference) } }.await()
+            }
+        }
+        val codeExists = store.code.isNotBlank() && storeCodesRef.document(store.code).get().await().exists()
         db.runBatch { batch ->
-            batch.delete(storeCodesRef.document(store.code))
+            lookupDeletes.forEach { batch.delete(it) }
+            if (codeExists) batch.delete(storeCodesRef.document(store.code))
             batch.delete(storesRef.document(store.id))
         }.await()
     }
@@ -1804,7 +2151,16 @@ class FirestoreRepository(
         var deleted = 0
         for (storeDoc in snap.documents) {
             val store = storeDoc.toObject(Store::class.java)
-            for (sub in listOf("employees", "shifts", "sales", "catalog")) {
+            val empSnap = storeDoc.reference.collection("employees").limit(200).get().await()
+            val lookupDeletes = empSnap.documents.mapNotNull { doc ->
+                val empName = doc.getString("name").orEmpty()
+                val code = store?.code.orEmpty()
+                if (empName.isNotBlank() && code.isNotBlank()) {
+                    val lid = PinHasher.staffLookupId(code, empName)
+                    if (staffLookupRef.document(lid).get().await().exists()) staffLookupRef.document(lid) else null
+                } else null
+            }
+            for (sub in listOf("employees", "staff", "shifts", "sales", "catalog")) {
                 val subSnap = storeDoc.reference.collection(sub).limit(200).get().await()
                 if (!subSnap.isEmpty) {
                     db.runBatch { b ->
@@ -1812,8 +2168,10 @@ class FirestoreRepository(
                     }.await()
                 }
             }
+            val codeExists = !store?.code.isNullOrBlank() && storeCodesRef.document(store!!.code).get().await().exists()
             db.runBatch { b ->
-                store?.code?.takeIf { it.isNotBlank() }?.let { b.delete(storeCodesRef.document(it)) }
+                lookupDeletes.forEach { b.delete(it) }
+                if (codeExists) b.delete(storeCodesRef.document(store!!.code))
                 b.delete(storeDoc.reference)
             }.await()
             deleted++
@@ -2169,20 +2527,51 @@ object LocalDemoMemory {
 
     fun getEmployees(storeId: String): List<Employee> = employees[storeId]?.toList().orEmpty()
 
-    fun addEmployee(storeId: String, name: String, pinHash: String): Employee {
+    fun addEmployee(storeId: String, name: String, role: String, pinHash: String): Employee {
         val list = employees.getOrPut(storeId) { mutableListOf() }
-        val emp = Employee(id = "emp_\${System.currentTimeMillis()}", name = name, pinHash = pinHash, active = true, createdAt = Timestamp.now())
+        val now = Timestamp.now()
+        val emp = Employee(
+            id = "emp_\${System.currentTimeMillis()}",
+            name = name,
+            role = role.ifBlank { "Cajero" },
+            pinHash = pinHash,
+            active = true,
+            createdAt = now,
+            updatedAt = now
+        )
         list.add(0, emp)
         persistToPrefs()
         return emp
+    }
+
+    fun updateEmployee(storeId: String, empId: String, name: String, role: String, pinHashOrNull: String?) {
+        val list = employees[storeId] ?: return
+        val idx = list.indexOfFirst { it.id == empId }
+        if (idx >= 0) {
+            val current = list[idx]
+            list[idx] = current.copy(
+                name = name,
+                role = role.ifBlank { "Cajero" },
+                pinHash = pinHashOrNull ?: current.pinHash,
+                updatedAt = Timestamp.now()
+            )
+            persistToPrefs()
+        }
+    }
+
+    fun deleteEmployee(storeId: String, empId: String) {
+        // Solo quita la ficha de colaborador; ventas y turnos históricos quedan intactos.
+        employees[storeId]?.removeAll { it.id == empId }
+        persistToPrefs()
     }
 
     fun loginEmployee(storeCodeRaw: String, employeeName: String, plainPin: String): Pair<Store, Shift> {
         val store = stores.firstOrNull { it.code.equals(storeCodeRaw.trim(), ignoreCase = true) }
             ?: error("Código de tienda no encontrado en este dispositivo.")
         if (!store.canOperate) return Pair(store, Shift())
+        val normTarget = PinHasher.normalizeStaffName(employeeName)
         val emp = employees[store.id]?.firstOrNull {
-            it.active && it.name.equals(employeeName.trim(), ignoreCase = true)
+            it.active && PinHasher.normalizeStaffName(it.name) == normTarget
         } ?: error("Colaborador no encontrado o deshabilitado.")
         if (!PinHasher.verifyPin(plainPin, emp.pinHash)) {
             throw SecurityException("PIN de colaborador incorrecto.")
@@ -2203,7 +2592,7 @@ object LocalDemoMemory {
         val list = employees[storeId] ?: return
         val idx = list.indexOfFirst { it.id == empId }
         if (idx >= 0) {
-            list[idx] = list[idx].copy(active = active)
+            list[idx] = list[idx].copy(active = active, updatedAt = Timestamp.now())
             persistToPrefs()
         }
     }
@@ -2235,7 +2624,8 @@ object LocalDemoMemory {
             val arr = org.json.JSONArray()
             list.forEach { e ->
                 arr.put(org.json.JSONObject().apply {
-                    put("id", e.id); put("name", e.name); put("pinHash", e.pinHash); put("active", e.active)
+                    put("id", e.id); put("name", e.name); put("role", e.role)
+                    put("pinHash", e.pinHash); put("active", e.active)
                 })
             }
             empObj.put(sid, arr)
@@ -2324,7 +2714,15 @@ object LocalDemoMemory {
                 val list = mutableListOf<Employee>()
                 for (i in 0 until arr.length()) {
                     val o = arr.getJSONObject(i)
-                    list.add(Employee(o.getString("id"), o.getString("name"), o.getString("pinHash"), o.optBoolean("active", true)))
+                    list.add(
+                        Employee(
+                            id = o.getString("id"),
+                            name = o.getString("name"),
+                            role = o.optString("role", "Cajero"),
+                            pinHash = o.getString("pinHash"),
+                            active = o.optBoolean("active", true)
+                        )
+                    )
                 }
                 employees[sid] = list
             }
@@ -2441,7 +2839,7 @@ object LocalDemoMemory {
     name: 'Theme.kt',
     language: 'kotlin',
     category: 'ui',
-    summary: 'Tema Material 3 dinámico por categoría de negocio (fondo neutro + acento por rubro).',
+    summary: 'Tema Material 3 moderno y colorido por categoría de negocio.',
     content: `package pe.vozcaja.pos.ui.theme
 
 import androidx.compose.material3.MaterialTheme
@@ -2452,12 +2850,15 @@ import pe.vozcaja.pos.core.rubric.RubricCatalog
 
 val BrandEmerald = Color(0xFF0E7C5B)
 val BrandEmeraldSoft = Color(0xFFECF7F3)
+val BrandIndigo = Color(0xFF2563EB)
+val BrandIndigoSoft = Color(0xFFEFF5FF)
 val SlateInk = Color(0xFF0F172A)
 val SlateMuted = Color(0xFF526071)
-val NeutralCanvas = Color(0xFFF5F6F8)
-val Hairline = Color(0xFFE2E6EC)
-val StatusDanger = Color(0xFFB91C1C)
-val StatusWarning = Color(0xFFB45309)
+val NeutralCanvas = Color(0xFFF3F6FB)
+val Hairline = Color(0xFFDCE3EE)
+val StatusDanger = Color(0xFFDC2626)
+val StatusWarning = Color(0xFFD97706)
+val WhatsappGreen = Color(0xFF16A34A)
 
 private fun parseHexColor(hex: String?, fallback: Color): Color {
     if (hex.isNullOrBlank()) return fallback
@@ -2480,11 +2881,15 @@ fun VozCajaTheme(
         onPrimary = Color.White,
         primaryContainer = softColor,
         onPrimaryContainer = primaryColor,
+        secondary = BrandIndigo,
+        onSecondary = Color.White,
+        secondaryContainer = BrandIndigoSoft,
+        onSecondaryContainer = BrandIndigo,
         background = NeutralCanvas,
         onBackground = SlateInk,
         surface = Color.White,
         onSurface = SlateInk,
-        surfaceVariant = Color(0xFFEEF1F4),
+        surfaceVariant = Color(0xFFEAF0F7),
         onSurfaceVariant = SlateMuted,
         outline = Hairline,
         error = StatusDanger

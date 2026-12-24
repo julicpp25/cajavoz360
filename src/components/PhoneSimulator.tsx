@@ -18,6 +18,7 @@ import {
   Mic,
   MicOff,
   Package,
+  Pencil,
   Search,
   Shield,
   ShieldAlert,
@@ -124,8 +125,18 @@ interface PhoneSimulatorProps {
       >
     >
   ) => void;
-  onAddEmployee: (storeId: string, name: string, pin: string) => Promise<{ ok: boolean; error?: string }>;
+  onAddEmployee: (
+    storeId: string,
+    name: string,
+    pin: string,
+    role?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onUpdateEmployee: (
+    employeeId: string,
+    patch: { name: string; role?: string; pin?: string }
+  ) => Promise<{ ok: boolean; error?: string }>;
   onToggleEmployeeActive: (employeeId: string, active: boolean) => void;
+  onDeleteEmployee: (employeeId: string) => void;
   onUpdateLicense: (storeId: string, status: LicenseStatus) => void;
   onDeleteStore: (storeId: string) => void;
   onExportBackup: (storeId: string) => void;
@@ -193,7 +204,9 @@ export function PhoneSimulator({
   onSetStock,
   onUpdateStore,
   onAddEmployee,
+  onUpdateEmployee,
   onToggleEmployeeActive,
+  onDeleteEmployee,
   onUpdateLicense,
   onDeleteStore,
   onExportBackup,
@@ -282,8 +295,15 @@ export function PhoneSimulator({
 
   // My Store employee + backup state
   const [newEmpName, setNewEmpName] = useState('');
+  const [newEmpRole, setNewEmpRole] = useState('Cajero');
   const [newEmpPin, setNewEmpPin] = useState('');
   const [newEmpError, setNewEmpError] = useState<string | null>(null);
+  const [editingEmp, setEditingEmp] = useState<EmployeeDoc | null>(null);
+  const [editEmpName, setEditEmpName] = useState('');
+  const [editEmpRole, setEditEmpRole] = useState('');
+  const [editEmpPin, setEditEmpPin] = useState('');
+  const [editEmpError, setEditEmpError] = useState<string | null>(null);
+  const [deletingEmp, setDeletingEmp] = useState<EmployeeDoc | null>(null);
   const [restoreFeedback, setRestoreFeedback] = useState<string | null>(null);
   const [showStoreCode, setShowStoreCode] = useState(false);
   const [codeCopied, setCodeCopied] = useState(false);
@@ -807,41 +827,45 @@ export function PhoneSimulator({
 
           {/* Screen Body */}
           <div className="flex-1 overflow-y-auto slim-scroll flex flex-col bg-[#F8FAFC]">
-            {/* 1. ROLE SELECTOR (2 caminos claros) */}
+            {/* 1. ROLE SELECTOR (2 caminos claros y vibrantes) */}
             {screen === 'role_selector' && (
-              <div className="flex-1 flex flex-col justify-between p-6 bg-white">
-                <div className="pt-8">
-                  <div className="w-12 h-12 rounded-2xl bg-[#ECF7F3] text-[#0E7C5B] flex items-center justify-center mb-5">
-                    <Store className="w-6 h-6" />
+              <div className="flex-1 flex flex-col justify-between p-5 bg-[#F3F6FB]">
+                <div className="rounded-3xl p-5 text-white bg-gradient-to-br from-[#0E7C5B] via-[#0B6B65] to-[#3B5BFF] shadow-lg shadow-emerald-950/10">
+                  <div className="w-11 h-11 rounded-2xl bg-white/15 backdrop-blur-sm flex items-center justify-center mb-4">
+                    <Store className="w-5 h-5 text-white" />
                   </div>
-                  <h2 className="text-2xl font-bold tracking-tight text-slate-900">
+                  <h2 className="text-2xl font-bold tracking-tight">
                     VozCaja POS
                   </h2>
-                  <p className="mt-2 text-sm leading-relaxed text-slate-600">
-                    Se adapta a tu rubro, registra ventas por voz incluso sin señal y envía el
-                    cierre por WhatsApp.
+                  <p className="mt-2 text-xs leading-relaxed text-white/90">
+                    Registra ventas hablando en segundos, controla tu equipo con PIN y envía el
+                    cierre diario por WhatsApp.
                   </p>
-                  <div className="mt-6 pt-5 border-t border-slate-100 text-xs text-slate-500 flex items-center gap-2">
-                    <span>Offline en teléfono</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="tabular-nums">
+                  <div className="mt-4 pt-3 border-t border-white/20 text-[11px] text-white/85 flex items-center justify-between">
+                    <span>Funciona sin señal</span>
+                    <span className="font-mono tabular-nums">
                       {freeTrialUsed}/{trialConfig.trialCap} cupos prueba
                     </span>
                   </div>
                 </div>
 
-                <div className="space-y-3 pb-4">
+                <div className="space-y-3 pb-2">
                   <button
                     onClick={() => {
                       setOwnerMode('register');
                       onScreenChange('owner_auth');
                     }}
-                    className="w-full min-h-[58px] px-4 py-3.5 rounded-2xl bg-[#0E7C5B] hover:bg-[#0B6549] text-white flex items-center justify-between transition-colors text-left"
+                    className="w-full min-h-[62px] px-4 py-3.5 rounded-2xl bg-[#0E7C5B] hover:bg-[#0B6549] text-white flex items-center justify-between transition-colors text-left shadow-md shadow-emerald-900/15"
                   >
-                    <div>
-                      <div className="text-sm font-semibold">Soy dueño / Mi tienda</div>
-                      <div className="text-[11px] text-emerald-100 mt-0.5">
-                        Elige tu rubro, correo y PIN
+                    <div className="flex items-center gap-3">
+                      <div className="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+                        <Store className="w-4 h-4 text-white" />
+                      </div>
+                      <div>
+                        <div className="text-sm font-semibold">Soy dueño / Mi tienda</div>
+                        <div className="text-[11px] text-emerald-100 mt-0.5">
+                          Elige tu rubro, correo y PIN
+                        </div>
                       </div>
                     </div>
                     <ChevronRight className="w-4 h-4 shrink-0" />
@@ -849,15 +873,20 @@ export function PhoneSimulator({
 
                   <button
                     onClick={() => onScreenChange('employee_auth')}
-                    className="w-full min-h-[58px] px-4 py-3.5 rounded-2xl bg-white hover:bg-slate-50 text-slate-900 border border-slate-200 flex items-center justify-between transition-colors text-left"
+                    className="w-full min-h-[62px] px-4 py-3.5 rounded-2xl bg-white hover:bg-[#EEF2FF] text-slate-900 border border-[#CBD5E1] flex items-center justify-between transition-colors text-left shadow-sm"
                   >
-                    <div>
-                      <div className="text-sm font-semibold">Soy colaborador / Turno</div>
-                      <div className="text-[11px] text-slate-500 mt-0.5">
-                        Código de tienda + nombre + PIN
+                    <div className="flex items-center gap-3">
+                      <div className="w-9 h-9 rounded-xl bg-[#EEF2FF] text-[#3B5BFF] flex items-center justify-center shrink-0">
+                        <UserCheck className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <div className="text-sm font-semibold">Soy colaborador / Turno</div>
+                        <div className="text-[11px] text-slate-500 mt-0.5">
+                          Código de tienda + nombre + PIN
+                        </div>
                       </div>
                     </div>
-                    <ChevronRight className="w-4 h-4 shrink-0 text-slate-400" />
+                    <ChevronRight className="w-4 h-4 shrink-0 text-[#3B5BFF]" />
                   </button>
                 </div>
               </div>
@@ -1138,23 +1167,23 @@ export function PhoneSimulator({
 
             {/* 3. EMPLOYEE AUTH */}
             {screen === 'employee_auth' && (
-              <div className="flex-1 flex flex-col p-5 bg-white">
+              <div className="flex-1 flex flex-col p-5 bg-[#F3F6FB]">
                 <button
                   onClick={() => onScreenChange('role_selector')}
-                  className="self-start flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 py-1 mb-3"
+                  className="self-start flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 py-1 mb-2"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
                   Volver
                 </button>
 
-                <h2 className="text-xl font-bold text-slate-900">
-                  Ingreso de colaborador
-                </h2>
-                <p className="text-xs text-slate-500 mt-1">
-                  Registra tu hora de entrada. Al finalizar, el cierre se envía por WhatsApp.
-                </p>
+                <div className="rounded-2xl p-4 text-white bg-gradient-to-r from-[#3B5BFF] to-[#0E7C5B] shadow-md">
+                  <h2 className="text-lg font-bold">Ingreso de colaborador</h2>
+                  <p className="text-[11px] text-white/85 mt-0.5">
+                    Usa el código de tienda, tu nombre y tu PIN asignado.
+                  </p>
+                </div>
 
-                <form onSubmit={handleEmployeeSubmit} className="mt-5 space-y-3.5 flex-1 flex flex-col">
+                <form onSubmit={handleEmployeeSubmit} className="mt-4 bg-white border border-slate-200 rounded-2xl p-4 space-y-3 flex-1 flex flex-col shadow-sm">
                   <div>
                     <label className="block text-[11px] font-medium text-slate-600 mb-1">
                       Código de tienda
@@ -1287,35 +1316,37 @@ export function PhoneSimulator({
 
             {/* 5. PHASE 1: CAJA (Big mic circle + quick product picker + verification + mandatory WA close) */}
             {screen === 'shift_pos' && activeStore && (
-              <div className="flex-1 flex flex-col bg-[#F8FAFC]">
-                {/* Header */}
-                <div className="px-4 py-2.5 bg-white border-b border-slate-200 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-sm font-bold text-slate-900 truncate">
-                      {activeStore.name}
+              <div className="flex-1 flex flex-col bg-[#F3F6FB]">
+                {/* Colorful Balance Hero Banner */}
+                <div
+                  className="mx-3 mt-2.5 rounded-2xl p-3.5 text-white shadow-md"
+                  style={{
+                    backgroundImage: `linear-gradient(135deg, ${accent}, #3B5BFF)`,
+                  }}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold truncate">{activeStore.name}</div>
+                      <div className="text-[11px] text-white/85 flex items-center gap-1.5 truncate">
+                        <span>{rubric.labelStaff}: {session?.displayName ?? 'Dueño'}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="tabular-nums">{shiftSales.length} ventas</span>
+                      </div>
                     </div>
-                    <div className="text-[11px] text-slate-500 flex items-center gap-1.5 truncate">
-                      <span>{rubric.labelStaff}: {session?.displayName ?? 'Dueño'}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="tabular-nums">{shiftSales.length} ventas</span>
-                    </div>
+                    <button
+                      onClick={() => setQuickPickOpen(true)}
+                      className="px-2.5 py-1.5 text-[11px] font-semibold rounded-xl whitespace-nowrap shrink-0 flex items-center gap-1 bg-white/15 hover:bg-white/25 text-white border border-white/25"
+                    >
+                      <Package className="w-3.5 h-3.5" />
+                      {rubric.labelCatalog}
+                    </button>
                   </div>
-                  <button
-                    onClick={() => setQuickPickOpen(true)}
-                    className="px-2.5 py-1.5 text-[11px] font-medium rounded-lg whitespace-nowrap shrink-0 flex items-center gap-1"
-                    style={{ backgroundColor: soft, color: accent }}
-                  >
-                    <Package className="w-3.5 h-3.5" />
-                    {rubric.labelCatalog}
-                  </button>
-                </div>
-
-                {/* Total + Big Circular Mic Button + Verification Card */}
-                <div className="px-4 pt-2.5 pb-3 bg-white border-b border-slate-100 space-y-2">
-                  <div className="flex items-center justify-between text-[11px] text-slate-500">
-                    <span className="flex items-center gap-1">
+                  <div className="mt-2 flex items-baseline justify-between">
+                    <div className="text-3xl font-bold font-mono tracking-tight tabular-nums">
+                      {formatSoles(shiftTotal)}
+                    </div>
+                    <span className="text-[10.5px] text-white/80 flex items-center gap-1">
                       <Clock className="w-3 h-3" />
-                      Entrada:{' '}
                       {activeShift
                         ? new Date(activeShift.openedAt).toLocaleTimeString('es-PE', {
                             hour: '2-digit',
@@ -1323,26 +1354,35 @@ export function PhoneSimulator({
                           })
                         : 'Hoy'}
                     </span>
-                    <span className="tabular-nums">{shiftSales.length} ventas</span>
                   </div>
-                  <div className="text-3xl font-bold font-mono tracking-tight text-slate-900 tabular-nums">
-                    {formatSoles(shiftTotal)}
-                  </div>
+                </div>
 
-                  {/* Large circular mic button (tinted with store rubric color) */}
-                  <div className="flex flex-col items-center pt-0.5 gap-1">
-                    <button
-                      type="button"
-                      onClick={toggleSpeechCapture}
-                      aria-label={isListening ? 'Detener micrófono' : 'Dictar venta por voz'}
-                      className="w-[74px] h-[74px] rounded-full flex items-center justify-center shadow-md text-white transition-colors"
+                {/* Big Circular Mic Button + Verification Card */}
+                <div className="px-4 pt-3 pb-2.5 space-y-2">
+                  {/* Large circular mic button with soft tonal halo */}
+                  <div className="flex flex-col items-center gap-1.5">
+                    <div
+                      className="p-2 rounded-full transition-colors"
                       style={{
-                        backgroundColor: isListening ? '#B91C1C' : accent,
+                        backgroundColor: isListening ? '#FEE2E2' : soft,
                       }}
                     >
-                      {isListening ? <MicOff className="w-7 h-7" /> : <Mic className="w-7 h-7" />}
-                    </button>
-                    <p className="text-[11px] text-slate-500 text-center truncate max-w-full">
+                      <button
+                        type="button"
+                        onClick={toggleSpeechCapture}
+                        aria-label={isListening ? 'Detener micrófono' : 'Dictar venta por voz'}
+                        className="w-[70px] h-[70px] rounded-full flex items-center justify-center shadow-lg text-white transition-transform active:scale-95"
+                        style={{
+                          backgroundColor: isListening ? '#B91C1C' : accent,
+                        }}
+                      >
+                        {isListening ? <MicOff className="w-7 h-7" /> : <Mic className="w-7 h-7" />}
+                      </button>
+                    </div>
+                    <p
+                      className="text-[11px] font-medium text-center truncate max-w-full px-2.5 py-0.5 rounded-lg"
+                      style={{ backgroundColor: soft, color: accent }}
+                    >
                       {isListening
                         ? 'Escuchando… habla claro'
                         : `Toca para dictar (ej. "${rubric.voiceExamples[0]}")`}
@@ -1510,8 +1550,7 @@ export function PhoneSimulator({
                     <button
                       type="button"
                       onClick={() => setCloseSheetOpen(true)}
-                      className="flex-1 py-2.5 text-xs font-semibold rounded-xl text-white transition-opacity hover:opacity-95"
-                      style={{ backgroundColor: isEmployee ? accent : '#0F172A' }}
+                      className="flex-1 py-2.5 text-xs font-semibold rounded-xl text-white bg-[#16A34A] hover:bg-[#15803D] transition-colors"
                     >
                       {isEmployee
                         ? 'Cerrar turno y enviar por WhatsApp'
@@ -2593,21 +2632,24 @@ export function PhoneSimulator({
               </div>
             )}
 
-            {/* 8. MI TIENDA (Rubro + Colores + Equipo + Copia de seguridad) */}
+            {/* 8. MI TIENDA (Rubro + Colores + Equipo CRUD + Copia de seguridad) */}
             {screen === 'my_store' && activeStore && (
-              <div className="flex-1 flex flex-col bg-[#F8FAFC]">
-                <div className="px-4 py-3 bg-white border-b border-slate-200">
-                  <div className="text-sm font-bold text-slate-900 truncate">
-                    {activeStore.name}
-                  </div>
-                  <div className="text-[11px] text-slate-500">
+              <div className="flex-1 flex flex-col bg-[#F3F6FB] relative">
+                <div
+                  className="mx-3 mt-2.5 rounded-2xl p-3.5 text-white shadow-md"
+                  style={{
+                    backgroundImage: `linear-gradient(135deg, ${accent}, #3B5BFF)`,
+                  }}
+                >
+                  <div className="text-sm font-bold truncate">{activeStore.name}</div>
+                  <div className="text-[11px] text-white/85">
                     {activeStore.subCategory ?? activeStore.category}
                   </div>
                 </div>
 
-                <div className="flex-1 overflow-y-auto slim-scroll p-4 space-y-3">
+                <div className="flex-1 overflow-y-auto slim-scroll p-3.5 space-y-3">
                   {/* Collaborator Linking Code Card (hidden by default, toggle & 1-click copy) */}
-                  <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-2">
+                  <div className="bg-white border border-slate-200 rounded-2xl p-3 space-y-2 shadow-sm">
                     <div className="text-[11px] font-semibold text-slate-700">
                       Código para vincular colaborador
                     </div>
@@ -2653,7 +2695,7 @@ export function PhoneSimulator({
                     </div>
                   </div>
                   {/* Dynamic Rubric & Color Theme Customizer */}
-                  <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-2.5">
+                  <div className="bg-white border border-slate-200 rounded-2xl p-3 space-y-2.5 shadow-sm">
                     <div className="text-xs font-semibold text-slate-900">
                       Rubro y color del tema
                     </div>
@@ -2698,8 +2740,8 @@ export function PhoneSimulator({
                     </div>
                   </div>
 
-                  {/* Team management (dynamic staff label) */}
-                  <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-2">
+                  {/* Team management CRUD (Role, Edit/PIN, Revoke, Sales-Preserving Delete) */}
+                  <div className="bg-white border border-slate-200 rounded-2xl p-3 space-y-2.5 shadow-sm">
                     <div className="text-xs font-semibold text-slate-900">
                       Agregar {rubric.labelStaff.toLowerCase()}
                     </div>
@@ -2721,49 +2763,110 @@ export function PhoneSimulator({
                         className="px-2.5 py-1.5 text-xs font-mono rounded-lg border border-slate-200"
                       />
                     </div>
+                    <input
+                      type="text"
+                      value={newEmpRole}
+                      onChange={(e) => setNewEmpRole(e.target.value)}
+                      placeholder="Cargo (ej. Cajero, Mozo, Vendedor)"
+                      className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-200"
+                    />
                     {newEmpError && <p className="text-[11px] text-[#B91C1C]">{newEmpError}</p>}
                     <button
                       type="button"
                       onClick={async () => {
                         setNewEmpError(null);
-                        const res = await onAddEmployee(activeStore.id, newEmpName, newEmpPin);
+                        const res = await onAddEmployee(
+                          activeStore.id,
+                          newEmpName,
+                          newEmpPin,
+                          newEmpRole
+                        );
                         if (!res.ok) {
                           setNewEmpError(res.error ?? 'Error al guardar.');
                         } else {
                           setNewEmpName('');
+                          setNewEmpRole('Cajero');
                           setNewEmpPin('');
                         }
                       }}
-                      className="w-full py-2 rounded-lg text-white text-xs font-semibold"
+                      className="w-full py-2 rounded-xl text-white text-xs font-semibold"
                       style={{ backgroundColor: accent }}
                     >
                       Guardar {rubric.labelStaff.toLowerCase()}
                     </button>
 
-                    <div className="pt-1 space-y-1.5">
+                    <div className="pt-1 space-y-2">
                       {employees
                         .filter((e) => e.storeId === activeStore.id)
                         .map((emp) => (
                           <div
                             key={emp.id}
-                            className="bg-[#F8FAFC] rounded-lg px-2.5 py-2 flex items-center justify-between gap-2"
+                            className="bg-[#F8FAFC] border border-slate-200/80 rounded-xl p-2.5 space-y-2"
                           >
-                            <div>
-                              <div className="text-xs font-semibold text-slate-900">{emp.name}</div>
-                              <div className="text-[10px] text-slate-500">
-                                {emp.active ? 'Habilitado' : 'Revocado'}
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <div
+                                  className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold shrink-0"
+                                  style={
+                                    emp.active
+                                      ? { backgroundColor: soft, color: accent }
+                                      : { backgroundColor: '#FEE2E2', color: '#B91C1C' }
+                                  }
+                                >
+                                  {emp.name.trim().slice(0, 1).toUpperCase() || 'C'}
+                                </div>
+                                <div className="min-w-0">
+                                  <div className="text-xs font-semibold text-slate-900 truncate">
+                                    {emp.name}
+                                  </div>
+                                  <div className="text-[10.5px] text-slate-500">
+                                    {emp.role || 'Cajero'} ·{' '}
+                                    <span
+                                      className={
+                                        emp.active ? 'text-[#0E7C5B] font-medium' : 'text-[#B91C1C] font-medium'
+                                      }
+                                    >
+                                      {emp.active ? 'Habilitado' : 'Revocado'}
+                                    </span>
+                                  </div>
+                                </div>
                               </div>
                             </div>
-                            <button
-                              onClick={() => onToggleEmployeeActive(emp.id, !emp.active)}
-                              className={`px-2 py-1 text-[10.5px] font-medium rounded-md ${
-                                emp.active
-                                  ? 'bg-red-50 text-[#B91C1C]'
-                                  : 'bg-[#ECF7F3] text-[#0E7C5B]'
-                              }`}
-                            >
-                              {emp.active ? 'Revocar' : 'Activar'}
-                            </button>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingEmp(emp);
+                                  setEditEmpName(emp.name);
+                                  setEditEmpRole(emp.role || 'Cajero');
+                                  setEditEmpPin('');
+                                  setEditEmpError(null);
+                                }}
+                                className="flex-1 py-1.5 px-2 text-[10.5px] font-medium rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 flex items-center justify-center gap-1"
+                              >
+                                <Pencil className="w-3 h-3" />
+                                Editar / PIN
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onToggleEmployeeActive(emp.id, !emp.active)}
+                                className={`flex-1 py-1.5 px-2 text-[10.5px] font-medium rounded-lg ${
+                                  emp.active
+                                    ? 'bg-red-50 text-[#B91C1C] hover:bg-red-100'
+                                    : 'bg-[#ECF7F3] text-[#0E7C5B] hover:bg-emerald-100'
+                                }`}
+                              >
+                                {emp.active ? 'Revocar' : 'Activar'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setDeletingEmp(emp)}
+                                aria-label={`Eliminar a ${emp.name}`}
+                                className="p-1.5 rounded-lg border border-slate-200 bg-white text-[#B91C1C] hover:bg-red-50"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
                         ))}
                     </div>
@@ -2824,6 +2927,128 @@ export function PhoneSimulator({
                     )}
                   </div>
                 </div>
+
+                {/* Edit Collaborator / Change PIN Modal */}
+                {editingEmp && (
+                  <div className="absolute inset-0 bg-slate-900/55 flex items-center justify-center p-4 z-30">
+                    <div className="w-full bg-white rounded-2xl p-4 space-y-3 shadow-2xl">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-sm font-bold text-slate-900">
+                          Editar colaborador
+                        </h3>
+                        <button
+                          type="button"
+                          onClick={() => setEditingEmp(null)}
+                          className="p-1 text-slate-500"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                      <div className="space-y-2">
+                        <div>
+                          <label className="block text-[10.5px] font-medium text-slate-600 mb-1">
+                            Nombre
+                          </label>
+                          <input
+                            type="text"
+                            value={editEmpName}
+                            onChange={(e) => setEditEmpName(e.target.value)}
+                            className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-200"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10.5px] font-medium text-slate-600 mb-1">
+                            Cargo
+                          </label>
+                          <input
+                            type="text"
+                            value={editEmpRole}
+                            onChange={(e) => setEditEmpRole(e.target.value)}
+                            className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-200"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10.5px] font-medium text-slate-600 mb-1">
+                            Nuevo PIN (opcional · 4-6 dígitos)
+                          </label>
+                          <input
+                            type="password"
+                            inputMode="numeric"
+                            maxLength={6}
+                            value={editEmpPin}
+                            onChange={(e) => setEditEmpPin(e.target.value.replace(/\D/g, ''))}
+                            placeholder="Déjalo vacío para mantener el actual"
+                            className="w-full px-3 py-1.5 text-xs font-mono rounded-lg border border-slate-200"
+                          />
+                        </div>
+                      </div>
+                      {editEmpError && <p className="text-[11px] text-[#B91C1C]">{editEmpError}</p>}
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            setEditEmpError(null);
+                            const res = await onUpdateEmployee(editingEmp.id, {
+                              name: editEmpName,
+                              role: editEmpRole,
+                              pin: editEmpPin || undefined,
+                            });
+                            if (!res.ok) {
+                              setEditEmpError(res.error ?? 'Error al actualizar.');
+                            } else {
+                              setEditingEmp(null);
+                            }
+                          }}
+                          className="flex-1 py-2 rounded-xl text-white text-xs font-semibold"
+                          style={{ backgroundColor: accent }}
+                        >
+                          Guardar cambios
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingEmp(null)}
+                          className="px-3 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs"
+                        >
+                          Cancelar
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Delete Collaborator Confirmation (Sales Preserved) */}
+                {deletingEmp && (
+                  <div className="absolute inset-0 bg-slate-900/55 flex items-center justify-center p-4 z-30">
+                    <div className="w-full bg-white rounded-2xl p-4 space-y-3 shadow-2xl">
+                      <h3 className="text-sm font-bold text-slate-900">
+                        Eliminar a {deletingEmp.name}
+                      </h3>
+                      <p className="text-xs text-slate-600 leading-relaxed">
+                        Se eliminará el acceso de este colaborador, pero{' '}
+                        <strong>sus ventas y turnos pasados NO se borrarán</strong> del historial.
+                      </p>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onDeleteEmployee(deletingEmp.id);
+                            setDeletingEmp(null);
+                          }}
+                          className="flex-1 py-2 rounded-xl bg-[#B91C1C] hover:bg-red-800 text-white text-xs font-semibold"
+                        >
+                          Sí, eliminar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeletingEmp(null)}
+                          className="px-3 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs"
+                        >
+                          Cancelar
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 

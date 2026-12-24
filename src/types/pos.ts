@@ -24,9 +24,13 @@ export interface EmployeeDoc {
   id: string;
   storeId: string;
   name: string;
+  role?: string;
+  staffUid?: string;
+  staffEmail?: string;
   pinHash: string; // Formato: pbkdf2$saltHex$hashHex
   active: boolean;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface ShiftDoc {

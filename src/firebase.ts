@@ -186,9 +186,13 @@ export async function fetchOwnerCloudData(uid: string): Promise<CloudWorkspaceDa
           id: e.id,
           storeId,
           name: String(ed.name ?? ''),
+          role: ed.role ? String(ed.role) : 'Cajero',
+          staffUid: ed.staffUid ? String(ed.staffUid) : undefined,
+          staffEmail: ed.staffEmail ? String(ed.staffEmail) : undefined,
           pinHash: String(ed.pinHash ?? ''),
           active: Boolean(ed.active ?? true),
           createdAt: toIso(ed.createdAt),
+          updatedAt: ed.updatedAt ? toIso(ed.updatedAt) : undefined,
         });
       });
 
@@ -333,19 +337,24 @@ export async function syncStoreToCloud(
     let syncedEmployees = 0;
     for (const emp of storeEmployees.slice(0, 50)) {
       const empId = sanitizeDocId(emp.id);
+      const roleVal = (emp.role || 'Cajero').slice(0, 60);
       const existingEmp = await getDocFromServer(doc(db, `stores/${safeStoreId}/employees`, empId)).catch(() => null);
       if (existingEmp && existingEmp.exists()) {
         await updateDoc(doc(db, `stores/${safeStoreId}/employees`, empId), {
           name: emp.name.slice(0, 80),
+          role: roleVal,
           pinHash: emp.pinHash,
           active: Boolean(emp.active),
+          updatedAt: serverTimestamp(),
         });
       } else {
         await setDoc(doc(db, `stores/${safeStoreId}/employees`, empId), {
           name: emp.name.slice(0, 80),
+          role: roleVal,
           pinHash: emp.pinHash,
           active: Boolean(emp.active),
           createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
         });
       }
       syncedEmployees++;
@@ -398,21 +407,44 @@ export async function wipeAllCloudStores(user: User): Promise<number> {
     const storesSnap = await getDocs(storesQuery);
     let deletedCount = 0;
 
+    const computeLookupId = async (code: string, name: string): Promise<string | null> => {
+      if (!code || !name || typeof crypto === 'undefined' || !crypto.subtle) return null;
+      const normName = name
+        .trim()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+      const raw = `${code.trim().toUpperCase()}:${normName}`;
+      const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
+      return Array.from(new Uint8Array(buf))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+    };
+
     for (const storeDoc of storesSnap.docs) {
       const storeId = storeDoc.id;
       const storeData = storeDoc.data();
-      const subCollections = ['employees', 'shifts', 'sales', 'catalog'] as const;
+      const storeCode = typeof storeData.code === 'string' ? storeData.code : '';
+      const subCollections = ['employees', 'staff', 'shifts', 'sales', 'catalog'] as const;
 
       for (const sub of subCollections) {
         const subSnap = await getDocs(
           query(collection(db, `stores/${storeId}/${sub}`), limit(500))
         );
         for (const child of subSnap.docs) {
+          if (sub === 'employees' && storeCode) {
+            const empName = typeof child.data().name === 'string' ? child.data().name : '';
+            const lookupId = await computeLookupId(storeCode, empName);
+            if (lookupId) {
+              await deleteDoc(doc(db, 'staffLookup', lookupId)).catch(() => undefined);
+            }
+          }
           await deleteDoc(child.ref);
         }
       }
 
-      const storeCode = typeof storeData.code === 'string' ? storeData.code : '';
       if (storeCode) {
         await deleteDoc(doc(db, 'storeCodes', storeCode)).catch(() => undefined);
       }

@@ -20,6 +20,7 @@ interface AdminPanelViewProps {
     patch: Partial<Pick<StoreDoc, 'name' | 'whatsapp' | 'licenseStatus' | 'licensePlan' | 'isAdminBlocked'>>
   ) => void;
   onToggleEmployeeActive: (employeeId: string, active: boolean) => void;
+  onDeleteEmployee: (employeeId: string) => void;
   onDeleteStore: (storeId: string) => void;
   onDeleteAllStores: () => void;
   onUpdateTrialCap: (nextCap: number) => void;
@@ -34,6 +35,7 @@ export function AdminPanelView({
   trialConfig,
   onUpdateStore,
   onToggleEmployeeActive,
+  onDeleteEmployee,
   onDeleteStore,
   onDeleteAllStores,
   onUpdateTrialCap,
@@ -42,6 +44,7 @@ export function AdminPanelView({
   const [search, setSearch] = useState('');
   const [editingStore, setEditingStore] = useState<StoreDoc | null>(null);
   const [employeesDrawerStore, setEmployeesDrawerStore] = useState<StoreDoc | null>(null);
+  const [confirmDeleteEmpId, setConfirmDeleteEmpId] = useState<string | null>(null);
   const [confirmDeleteStore, setConfirmDeleteStore] = useState<StoreDoc | null>(null);
   const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
 
@@ -492,23 +495,45 @@ export function AdminPanelView({
               <div className="divide-y divide-slate-100">
                 {drawerEmployees.map((emp) => (
                   <div key={emp.id} className="py-3 flex items-center justify-between gap-2">
-                    <div>
-                      <div className="text-sm font-medium text-slate-900">{emp.name}</div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-slate-900 truncate">{emp.name}</div>
                       <div className="text-[11px] text-slate-500">
-                        {emp.active ? 'Habilitado' : 'Acceso revocado'} · pinHash PBKDF2
+                        {emp.role || 'Cajero'} · {emp.active ? 'Habilitado' : 'Acceso revocado'}
                       </div>
                     </div>
-                    <button
-                      onClick={() => onToggleEmployeeActive(emp.id, !emp.active)}
-                      className={`px-3 py-1.5 text-xs font-medium rounded-lg flex items-center gap-1 ${
-                        emp.active
-                          ? 'bg-red-50 text-[#B91C1C] hover:bg-red-100'
-                          : 'bg-[#ECF7F3] text-[#0E7C5B] hover:bg-emerald-100'
-                      }`}
-                    >
-                      <ShieldOff className="w-3.5 h-3.5" />
-                      {emp.active ? 'Revocar' : 'Reactivar'}
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        onClick={() => onToggleEmployeeActive(emp.id, !emp.active)}
+                        className={`px-2.5 py-1.5 text-xs font-medium rounded-lg flex items-center gap-1 ${
+                          emp.active
+                            ? 'bg-red-50 text-[#B91C1C] hover:bg-red-100'
+                            : 'bg-[#ECF7F3] text-[#0E7C5B] hover:bg-emerald-100'
+                        }`}
+                      >
+                        <ShieldOff className="w-3.5 h-3.5" />
+                        {emp.active ? 'Revocar' : 'Reactivar'}
+                      </button>
+                      {confirmDeleteEmpId === emp.id ? (
+                        <button
+                          onClick={() => {
+                            onDeleteEmployee(emp.id);
+                            setConfirmDeleteEmpId(null);
+                          }}
+                          title="Sus ventas históricas permanecerán intactas"
+                          className="px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-[#B91C1C] text-white hover:bg-red-800"
+                        >
+                          Confirmar
+                        </button>
+                      ) : (
+                        <button
+                          onClick={() => setConfirmDeleteEmpId(emp.id)}
+                          title="Eliminar colaborador (mantiene ventas históricas)"
+                          className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:bg-red-50 hover:text-[#B91C1C]"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>

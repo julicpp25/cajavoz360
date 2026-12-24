@@ -429,7 +429,7 @@ dependencies {
     name: 'firestore.rules',
     language: 'rules',
     category: 'security',
-    summary: 'Reglas endurecidas: prohíben PIN en texto plano, validan formato pinHash, controlan trialCap=100, rol superadmin y licencia activa al vender.',
+    summary: 'Reglas endurecidas: prohíben PIN en texto plano, validan pinHash PBKDF2, habilitan acceso real de colaboradores vía staff/{uid} y conservan ventas al borrar personal.',
     content: `rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -458,6 +458,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\\\-]+\$');
     }
 
+    function isValidLookupId(id) {
+      return id is string && id.size() == 64 && id.matches('^[a-f0-9]{64}\$');
+    }
+
     function isValidOptionalString(data, field, maxLen) {
       return !(field in data.keys())
         || data[field] == null
@@ -481,6 +485,17 @@ service cloud.firestore {
       return isSignedIn()
         && exists(/databases/\$(database)/documents/stores/\$(storeId))
         && get(/databases/\$(database)/documents/stores/\$(storeId)).data.ownerUid == request.auth.uid;
+    }
+
+    function isActiveStaff(storeId) {
+      return isSignedIn()
+        && exists(/databases/\$(database)/documents/stores/\$(storeId)/staff/\$(request.auth.uid))
+        && get(/databases/\$(database)/documents/stores/\$(storeId)/staff/\$(request.auth.uid)).data.active == true;
+    }
+
+    function isActiveStaffForEmployee(storeId, empId) {
+      return isActiveStaff(storeId)
+        && get(/databases/\$(database)/documents/stores/\$(storeId)/staff/\$(request.auth.uid)).data.employeeId == empId;
     }
 
     function storeHasActiveLicense(storeId) {
@@ -528,6 +543,10 @@ service cloud.firestore {
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
         && isValidPinHash(data.pinHash)
         && data.active is bool
+        && isValidOptionalString(data, 'role', 40)
+        && isValidOptionalString(data, 'staffUid', 128)
+        && isValidOptionalString(data, 'staffEmail', 160)
+        && (!('updatedAt' in data.keys()) || data.updatedAt == null || data.updatedAt is timestamp)
         && data.createdAt is timestamp;
     }
 
@@ -621,12 +640,42 @@ service cloud.firestore {
     }
 
     // ------------------------------------------------------------------
+    // Indice SHA-256 para acceso de colaboradores sin exponer PII ni lista
+    // ------------------------------------------------------------------
+    match /staffLookup/{lookupId} {
+      allow get: if isValidLookupId(lookupId);
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidLookupId(lookupId)
+        && incoming().keys().hasAll(['storeId', 'employeeId', 'staffEmail', 'active'])
+        && incoming().keys().hasOnly(['storeId', 'employeeId', 'staffEmail', 'active'])
+        && incoming().storeId is string && isValidId(incoming().storeId)
+        && incoming().employeeId is string && isValidId(incoming().employeeId)
+        && incoming().staffEmail is string && incoming().staffEmail.size() <= 160
+        && incoming().active is bool
+        && (isSuperAdmin() || isStoreOwner(incoming().storeId));
+      allow update: if isSignedIn()
+        && isValidLookupId(lookupId)
+        && incoming().keys().hasAll(['storeId', 'employeeId', 'staffEmail', 'active'])
+        && incoming().keys().hasOnly(['storeId', 'employeeId', 'staffEmail', 'active'])
+        && incoming().storeId == existing().storeId
+        && incoming().employeeId == existing().employeeId
+        && incoming().staffEmail is string && incoming().staffEmail.size() <= 160
+        && incoming().active is bool
+        && (isSuperAdmin() || isStoreOwner(existing().storeId));
+      allow delete: if isSignedIn()
+        && isValidLookupId(lookupId)
+        && (isSuperAdmin() || isStoreOwner(existing().storeId));
+    }
+
+    // ------------------------------------------------------------------
     // Tiendas: stores/{storeId}
     // ------------------------------------------------------------------
     match /stores/{storeId} {
       allow get: if isSignedIn() && isValidId(storeId) && (
         isSuperAdmin()
         || existing().ownerUid == request.auth.uid
+        || isActiveStaff(storeId)
       );
       allow list: if isSuperAdmin()
         || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
@@ -672,15 +721,47 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(storeId) && isSuperAdmin();
 
       // ----------------------------------------------------------------
+      // Membresia de colaboradores (UID Auth -> employeeId revocable)
+      // ----------------------------------------------------------------
+      match /staff/{staffUid} {
+        allow get: if isSignedIn() && isValidId(storeId) && isValidId(staffUid) && (
+          isSuperAdmin()
+          || isStoreOwner(storeId)
+          || request.auth.uid == staffUid
+        );
+        allow list: if isSignedIn() && isValidId(storeId) && (isSuperAdmin() || isStoreOwner(storeId));
+        allow create: if isSignedIn()
+          && isValidId(storeId) && isValidId(staffUid)
+          && incoming().keys().hasAll(['employeeId', 'active', 'updatedAt'])
+          && incoming().keys().hasOnly(['employeeId', 'active', 'updatedAt'])
+          && incoming().employeeId is string && isValidId(incoming().employeeId)
+          && incoming().active is bool
+          && incoming().updatedAt == request.time
+          && (isSuperAdmin() || isStoreOwner(storeId));
+        allow update: if isSignedIn()
+          && isValidId(storeId) && isValidId(staffUid)
+          && incoming().employeeId is string && isValidId(incoming().employeeId)
+          && incoming().active is bool
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['employeeId', 'active', 'updatedAt'])
+          && (isSuperAdmin() || isStoreOwner(storeId));
+        allow delete: if isSignedIn() && isValidId(storeId) && isValidId(staffUid) && (isSuperAdmin() || isStoreOwner(storeId));
+      }
+
+      // ----------------------------------------------------------------
       // Colaboradores: stores/{storeId}/employees/{empId}
       // ----------------------------------------------------------------
       match /employees/{empId} {
-        allow get: if isSignedIn() && isValidId(storeId) && isValidId(empId) && (isSuperAdmin() || isStoreOwner(storeId));
+        allow get: if isSignedIn() && isValidId(storeId) && isValidId(empId) && (
+          isSuperAdmin()
+          || isStoreOwner(storeId)
+          || isActiveStaffForEmployee(storeId, empId)
+        );
         allow list: if isSuperAdmin() || isStoreOwner(storeId);
         allow create: if isSignedIn()
           && isValidId(storeId) && isValidId(empId)
           && incoming().keys().hasAll(['name', 'pinHash', 'active', 'createdAt'])
-          && incoming().keys().hasOnly(['name', 'pinHash', 'active', 'createdAt'])
+          && incoming().keys().hasOnly(['name', 'role', 'pinHash', 'active', 'staffUid', 'staffEmail', 'createdAt', 'updatedAt'])
           && isValidEmployeeData(incoming())
           && incoming().createdAt == request.time
           && (isSuperAdmin() || isStoreOwner(storeId));
@@ -688,7 +769,7 @@ service cloud.firestore {
           && isValidId(storeId) && isValidId(empId)
           && isValidEmployeeData(incoming())
           && incoming().createdAt == existing().createdAt
-          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'pinHash', 'active'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'pinHash', 'active', 'staffUid', 'staffEmail', 'updatedAt'])
           && (isSuperAdmin() || isStoreOwner(storeId));
         allow delete: if isSignedIn() && isValidId(storeId) && isValidId(empId) && (isSuperAdmin() || isStoreOwner(storeId));
       }
@@ -697,8 +778,12 @@ service cloud.firestore {
       // Turnos: stores/{storeId}/shifts/{shiftId}
       // ----------------------------------------------------------------
       match /shifts/{shiftId} {
-        allow get: if isSignedIn() && isValidId(storeId) && isValidId(shiftId) && (isSuperAdmin() || isStoreOwner(storeId));
-        allow list: if isSuperAdmin() || isStoreOwner(storeId);
+        allow get: if isSignedIn() && isValidId(storeId) && isValidId(shiftId) && (
+          isSuperAdmin()
+          || isStoreOwner(storeId)
+          || isActiveStaff(storeId)
+        );
+        allow list: if isSuperAdmin() || isStoreOwner(storeId) || isActiveStaff(storeId);
         allow create: if isSignedIn()
           && isValidId(storeId) && isValidId(shiftId)
           && incoming().keys().hasAll(['employeeId', 'employeeName', 'openedAt', 'totalSales', 'saleCount', 'sentWhatsapp'])
@@ -708,30 +793,43 @@ service cloud.firestore {
           && incoming().totalSales == 0
           && incoming().saleCount == 0
           && incoming().sentWhatsapp == false
-          && (isSuperAdmin() || (isStoreOwner(storeId) && storeHasActiveLicense(storeId)));
+          && (
+            isSuperAdmin()
+            || ((isStoreOwner(storeId) || isActiveStaffForEmployee(storeId, incoming().employeeId)) && storeHasActiveLicense(storeId))
+          );
         allow update: if isSignedIn()
           && isValidId(storeId) && isValidId(shiftId)
           && isValidShiftData(incoming())
           && incoming().openedAt == existing().openedAt
           && incoming().employeeId == existing().employeeId
           && incoming().diff(existing()).affectedKeys().hasOnly(['closedAt', 'totalSales', 'saleCount', 'sentWhatsapp', 'closedWithoutWhatsapp'])
-          && (isSuperAdmin() || (isStoreOwner(storeId) && storeHasActiveLicense(storeId)));
+          && (
+            isSuperAdmin()
+            || ((isStoreOwner(storeId) || isActiveStaffForEmployee(storeId, existing().employeeId)) && storeHasActiveLicense(storeId))
+          );
         allow delete: if isSignedIn() && isValidId(storeId) && isValidId(shiftId) && isSuperAdmin();
       }
 
       // ----------------------------------------------------------------
-      // Ventas: stores/{storeId}/sales/{saleId}
+      // Ventas: stores/{storeId}/sales/{saleId} (no se borran al eliminar colaborador)
       // ----------------------------------------------------------------
       match /sales/{saleId} {
-        allow get: if isSignedIn() && isValidId(storeId) && isValidId(saleId) && (isSuperAdmin() || isStoreOwner(storeId));
-        allow list: if isSuperAdmin() || isStoreOwner(storeId);
+        allow get: if isSignedIn() && isValidId(storeId) && isValidId(saleId) && (
+          isSuperAdmin()
+          || isStoreOwner(storeId)
+          || isActiveStaff(storeId)
+        );
+        allow list: if isSuperAdmin() || isStoreOwner(storeId) || isActiveStaff(storeId);
         allow create: if isSignedIn()
           && isValidId(storeId) && isValidId(saleId)
           && incoming().keys().hasAll(['rawVoiceText', 'itemName', 'amount', 'employeeId', 'employeeName', 'shiftId', 'createdAt'])
           && incoming().keys().hasOnly(['rawVoiceText', 'itemName', 'amount', 'employeeId', 'employeeName', 'shiftId', 'barcode', 'note', 'createdAt'])
           && isValidSaleData(incoming())
           && incoming().createdAt == request.time
-          && (isSuperAdmin() || (isStoreOwner(storeId) && storeHasActiveLicense(storeId)));
+          && (
+            isSuperAdmin()
+            || ((isStoreOwner(storeId) || isActiveStaffForEmployee(storeId, incoming().employeeId)) && storeHasActiveLicense(storeId))
+          );
         allow update: if isSignedIn()
           && isValidId(storeId) && isValidId(saleId)
           && isValidSaleData(incoming())
@@ -746,8 +844,12 @@ service cloud.firestore {
       // Catalogo / Productos: stores/{storeId}/catalog/{itemId}
       // ----------------------------------------------------------------
       match /catalog/{itemId} {
-        allow get: if isSignedIn() && isValidId(storeId) && isValidId(itemId) && (isSuperAdmin() || isStoreOwner(storeId));
-        allow list: if isSuperAdmin() || isStoreOwner(storeId);
+        allow get: if isSignedIn() && isValidId(storeId) && isValidId(itemId) && (
+          isSuperAdmin()
+          || isStoreOwner(storeId)
+          || isActiveStaff(storeId)
+        );
+        allow list: if isSuperAdmin() || isStoreOwner(storeId) || isActiveStaff(storeId);
         allow create: if isSignedIn()
           && isValidId(storeId) && isValidId(itemId)
           && incoming().keys().hasAll(['name', 'normalizedKey', 'referencePrice', 'updatedAt'])

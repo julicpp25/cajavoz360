@@ -794,25 +794,76 @@ export default function App() {
   );
 
   const handleAddEmployee = useCallback(
-    async (storeId: string, name: string, pin: string) => {
+    async (storeId: string, name: string, pin: string, role?: string) => {
       const cleanName = name.trim();
+      const cleanRole = role?.trim() || 'Cajero';
       if (cleanName.length < 2) {
         return { ok: false, error: 'Ingresa el nombre del colaborador.' };
       }
       if (!/^\d{4,6}$/.test(pin.trim())) {
         return { ok: false, error: 'El PIN debe tener entre 4 y 6 dígitos.' };
       }
+      const duplicate = employees.some(
+        (e) =>
+          e.storeId === storeId &&
+          e.name.trim().toLowerCase() === cleanName.toLowerCase()
+      );
+      if (duplicate) {
+        return { ok: false, error: 'Ya existe un colaborador con ese nombre en esta tienda.' };
+      }
       const pinHash = await hashPin(pin);
+      const now = new Date().toISOString();
       const newEmp: EmployeeDoc = {
         id: `emp_${Date.now()}`,
         storeId,
         name: cleanName,
+        role: cleanRole,
         pinHash,
         active: true,
-        createdAt: new Date().toISOString(),
+        createdAt: now,
+        updatedAt: now,
       };
       setEmployees((prev) => [newEmp, ...prev]);
-      notify(`Colaborador ${cleanName} agregado con PIN protegido.`);
+      notify(`${cleanName} (${cleanRole}) agregado con PIN protegido.`);
+      return { ok: true };
+    },
+    [employees, notify]
+  );
+
+  const handleUpdateEmployee = useCallback(
+    async (
+      employeeId: string,
+      patch: { name: string; role?: string; pin?: string }
+    ) => {
+      const cleanName = patch.name.trim();
+      const cleanRole = patch.role?.trim() || 'Cajero';
+      if (cleanName.length < 2) {
+        return { ok: false, error: 'El nombre debe tener al menos 2 caracteres.' };
+      }
+      const cleanPin = patch.pin?.trim() ?? '';
+      if (cleanPin && !/^\d{4,6}$/.test(cleanPin)) {
+        return { ok: false, error: 'El nuevo PIN debe tener entre 4 y 6 dígitos.' };
+      }
+      const newPinHash = cleanPin ? await hashPin(cleanPin) : null;
+      const now = new Date().toISOString();
+      setEmployees((prev) =>
+        prev.map((e) =>
+          e.id === employeeId
+            ? {
+                ...e,
+                name: cleanName,
+                role: cleanRole,
+                pinHash: newPinHash ?? e.pinHash,
+                updatedAt: now,
+              }
+            : e
+        )
+      );
+      notify(
+        newPinHash
+          ? `Colaborador ${cleanName} y su PIN actualizados.`
+          : `Datos de ${cleanName} actualizados.`
+      );
       return { ok: true };
     },
     [notify]
@@ -821,9 +872,21 @@ export default function App() {
   const handleToggleEmployeeActive = useCallback(
     (employeeId: string, active: boolean) => {
       setEmployees((prev) =>
-        prev.map((e) => (e.id === employeeId ? { ...e, active } : e))
+        prev.map((e) =>
+          e.id === employeeId
+            ? { ...e, active, updatedAt: new Date().toISOString() }
+            : e
+        )
       );
       notify(active ? 'Colaborador habilitado.' : 'Acceso de colaborador revocado.');
+    },
+    [notify]
+  );
+
+  const handleDeleteEmployee = useCallback(
+    (employeeId: string) => {
+      setEmployees((prev) => prev.filter((e) => e.id !== employeeId));
+      notify('Colaborador eliminado. Sus ventas y turnos anteriores permanecen intactos.');
     },
     [notify]
   );
@@ -1106,7 +1169,9 @@ export default function App() {
                   onSetStock={handleSetStock}
                   onUpdateStore={handleUpdateStore}
                   onAddEmployee={handleAddEmployee}
+                  onUpdateEmployee={handleUpdateEmployee}
                   onToggleEmployeeActive={handleToggleEmployeeActive}
+                  onDeleteEmployee={handleDeleteEmployee}
                   onUpdateLicense={handleUpdateLicense}
                   onDeleteStore={handleDeleteStore}
                   onExportBackup={handleExportBackup}
@@ -1189,6 +1254,7 @@ export default function App() {
                 trialConfig={trialConfig}
                 onUpdateStore={handleUpdateStore}
                 onToggleEmployeeActive={handleToggleEmployeeActive}
+                onDeleteEmployee={handleDeleteEmployee}
                 onDeleteStore={handleDeleteStore}
                 onDeleteAllStores={handleDeleteAllStores}
                 onUpdateTrialCap={(nextCap) => {
