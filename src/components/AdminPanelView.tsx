@@ -21,6 +21,7 @@ interface AdminPanelViewProps {
   ) => void;
   onToggleEmployeeActive: (employeeId: string, active: boolean) => void;
   onDeleteStore: (storeId: string) => void;
+  onDeleteAllStores: () => void;
   onUpdateTrialCap: (nextCap: number) => void;
 }
 
@@ -34,6 +35,7 @@ export function AdminPanelView({
   onUpdateStore,
   onToggleEmployeeActive,
   onDeleteStore,
+  onDeleteAllStores,
   onUpdateTrialCap,
 }: AdminPanelViewProps) {
   const [filter, setFilter] = useState<FilterMode>('all');
@@ -41,6 +43,7 @@ export function AdminPanelView({
   const [editingStore, setEditingStore] = useState<StoreDoc | null>(null);
   const [employeesDrawerStore, setEmployeesDrawerStore] = useState<StoreDoc | null>(null);
   const [confirmDeleteStore, setConfirmDeleteStore] = useState<StoreDoc | null>(null);
+  const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
 
   // Edit modal drafts
   const [editName, setEditName] = useState('');
@@ -113,25 +116,59 @@ export function AdminPanelView({
           </p>
         </div>
 
-        <div className="flex items-center gap-2 bg-white border border-slate-200 rounded-xl px-3.5 py-2">
-          <span className="text-xs text-slate-600 whitespace-nowrap">Límite trialCap:</span>
-          <input
-            type="number"
-            min={1}
-            max={1000}
-            value={capDraft}
-            onChange={(e) => setCapDraft(e.target.value)}
-            className="w-16 px-2 py-1 text-xs font-mono border border-slate-200 rounded-md tabular-nums text-center"
-          />
-          <button
-            onClick={() => {
-              const n = parseInt(capDraft, 10);
-              if (Number.isFinite(n) && n >= 1) onUpdateTrialCap(n);
-            }}
-            className="px-2.5 py-1 text-xs font-medium bg-slate-900 text-white rounded-md hover:bg-slate-800 whitespace-nowrap"
-          >
-            Aplicar
-          </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {stores.length > 0 && (
+            !confirmDeleteAll ? (
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteAll(true)}
+                className="px-3 py-2 text-xs font-medium text-[#B91C1C] bg-white border border-red-200 hover:bg-red-50 rounded-xl flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Borrar todos
+              </button>
+            ) : (
+              <div className="flex items-center gap-1.5 bg-white border border-red-200 rounded-xl px-2.5 py-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDeleteAllStores();
+                    setConfirmDeleteAll(false);
+                  }}
+                  className="px-2.5 py-1 text-xs font-semibold text-white bg-[#B91C1C] hover:bg-red-800 rounded-md whitespace-nowrap"
+                >
+                  Confirmar borrar ({stores.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteAll(false)}
+                  className="px-2 py-1 text-xs text-slate-600 hover:text-slate-900"
+                >
+                  Cancelar
+                </button>
+              </div>
+            )
+          )}
+          <div className="flex items-center gap-2 bg-white border border-slate-200 rounded-xl px-3.5 py-2">
+            <span className="text-xs text-slate-600 whitespace-nowrap">Límite trialCap:</span>
+            <input
+              type="number"
+              min={1}
+              max={1000}
+              value={capDraft}
+              onChange={(e) => setCapDraft(e.target.value)}
+              className="w-16 px-2 py-1 text-xs font-mono border border-slate-200 rounded-md tabular-nums text-center"
+            />
+            <button
+              onClick={() => {
+                const n = parseInt(capDraft, 10);
+                if (Number.isFinite(n) && n >= 1) onUpdateTrialCap(n);
+              }}
+              className="px-2.5 py-1 text-xs font-medium bg-slate-900 text-white rounded-md hover:bg-slate-800 whitespace-nowrap"
+            >
+              Aplicar
+            </button>
+          </div>
         </div>
       </div>
 

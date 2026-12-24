@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Download } from 'lucide-react';
 import { AdminPanelView } from './components/AdminPanelView';
+import { CloudFirebaseView } from './components/CloudFirebaseView';
 import { CodeExplorer } from './components/CodeExplorer';
 import { FirestoreInspector } from './components/FirestoreInspector';
 import { PhoneSimulator } from './components/PhoneSimulator';
@@ -31,15 +32,19 @@ import type { User } from 'firebase/auth';
 import {
   fetchOwnerCloudData,
   FIREBASE_PROJECT_ID,
+  FIRESTORE_DATABASE_ID,
+  releaseCloudAuthAccount,
   signInWithGoogle,
   signOutCloud,
   subscribeAuth,
   syncStoreToCloud,
+  wipeAllCloudStores,
 } from './firebase';
 
 const LAST_EMAIL_KEY = 'vozcaja_last_owner_email';
 
-const STORAGE_KEY = 'vozcaja_pos_workspace_v1';
+const STORAGE_KEY = 'vozcaja_pos_workspace_v2';
+const LEGACY_STORAGE_KEY = 'vozcaja_pos_workspace_v1';
 
 interface PersistedWorkspace {
   stores: StoreDoc[];
@@ -53,10 +58,11 @@ interface PersistedWorkspace {
 
 function loadSavedWorkspace(): PersistedWorkspace | null {
   try {
+    localStorage.removeItem(LEGACY_STORAGE_KEY);
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as PersistedWorkspace;
-    if (!Array.isArray(parsed.stores) || parsed.stores.length === 0) return null;
+    if (!Array.isArray(parsed.stores)) return null;
     return parsed;
   } catch {
     return null;
@@ -65,6 +71,7 @@ function loadSavedWorkspace(): PersistedWorkspace | null {
 
 const NAV_ITEMS: { id: AppTab; label: string }[] = [
   { id: 'simulator', label: 'Simulador' },
+  { id: 'cloud', label: 'Nube Firebase' },
   { id: 'code', label: 'Código fuente' },
   { id: 'schema', label: 'Reglas y esquema' },
   { id: 'admin', label: 'Panel admin' },
@@ -101,6 +108,9 @@ export default function App() {
   });
   const [cloudUser, setCloudUser] = useState<User | null>(null);
   const [cloudBusy, setCloudBusy] = useState(false);
+  const [cloudFeedback, setCloudFeedback] = useState<{ type: 'ok' | 'error'; text: string } | null>(
+    null
+  );
 
   useEffect(() => {
     return subscribeAuth((u) => setCloudUser(u));
@@ -638,8 +648,11 @@ export default function App() {
     [notify]
   );
 
-  const handleAdjustStock = useCallback(
-    (itemId: string, delta: number) => {
+  const handleSetStock = useCallback(
+    (itemId: string, nextStock: number) => {
+      const clamped = Number.isFinite(nextStock)
+        ? Math.max(0, Math.min(999999, Math.round(nextStock)))
+        : 0;
       const now = new Date().toISOString();
       setCatalog((prev) =>
         prev.map((c) =>
@@ -647,14 +660,15 @@ export default function App() {
             ? {
                 ...c,
                 trackStock: true,
-                stock: Math.max(0, (c.stock ?? 0) + delta),
+                stock: clamped,
                 updatedAt: now,
               }
             : c
         )
       );
+      notify(`Stock actualizado a ${clamped}.`);
     },
-    []
+    [notify]
   );
 
   const handleUpdateStore = useCallback(
@@ -820,6 +834,7 @@ export default function App() {
       setEmployees((prev) => prev.filter((e) => e.storeId !== storeId));
       setSales((prev) => prev.filter((s) => s.storeId !== storeId));
       setShifts((prev) => prev.filter((sh) => sh.storeId !== storeId));
+      setCatalog((prev) => prev.filter((c) => c.storeId !== storeId));
       if (session?.storeId === storeId) {
         setSession(null);
         setScreen('role_selector');
@@ -828,6 +843,22 @@ export default function App() {
     },
     [notify, session]
   );
+
+  const handleDeleteAllStores = useCallback(() => {
+    setStores([]);
+    setEmployees([]);
+    setShifts([]);
+    setSales([]);
+    setCatalog([]);
+    setTrialConfig((prev) => ({
+      ...prev,
+      registeredTrialCount: 0,
+      updatedAt: new Date().toISOString(),
+    }));
+    setSession(null);
+    setScreen('role_selector');
+    notify('Todos los negocios registrados fueron borrados.');
+  }, [notify]);
 
   const openCodeFile = useCallback((path: string) => {
     setSelectedCodePath(path);
@@ -841,12 +872,17 @@ export default function App() {
 
   const handleCloudSignIn = useCallback(async () => {
     setCloudBusy(true);
+    setCloudFeedback(null);
     try {
       const u = await signInWithGoogle();
       setCloudUser(u);
-      notify(`Conectado a la nube: ${u.email ?? 'Google'}`);
+      const msg = `Conectado a la nube: ${u.email ?? 'Google'}`;
+      setCloudFeedback({ type: 'ok', text: msg });
+      notify(msg);
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'No se pudo iniciar sesión con Google.');
+      const msg = err instanceof Error ? err.message : 'No se pudo iniciar sesión con Google.';
+      setCloudFeedback({ type: 'error', text: msg });
+      notify(msg);
     } finally {
       setCloudBusy(false);
     }
@@ -855,12 +891,14 @@ export default function App() {
   const handleCloudSignOut = useCallback(async () => {
     await signOutCloud();
     setCloudUser(null);
+    setCloudFeedback({ type: 'ok', text: 'Sesión de nube cerrada.' });
     notify('Sesión de nube cerrada.');
   }, [notify]);
 
   const handleCloudPush = useCallback(async () => {
     if (!cloudUser || !activeStore) return;
     setCloudBusy(true);
+    setCloudFeedback(null);
     try {
       const storeCatalog = catalog.filter((c) => c.storeId === activeStore.id);
       const storeSales = sales.filter((s) => s.storeId === activeStore.id);
@@ -872,11 +910,13 @@ export default function App() {
         storeSales,
         storeEmployees
       );
-      notify(
-        `Nube actualizada: ${res.syncedCatalog} productos, ${res.syncedSales} ventas y ${res.syncedEmployees} colaboradores.`
-      );
+      const msg = `Nube actualizada: ${res.syncedCatalog} productos, ${res.syncedSales} ventas y ${res.syncedEmployees} colaboradores.`;
+      setCloudFeedback({ type: 'ok', text: msg });
+      notify(msg);
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Error al subir datos a la nube.');
+      const msg = err instanceof Error ? err.message : 'Error al subir datos a la nube.';
+      setCloudFeedback({ type: 'error', text: msg });
+      notify(msg);
     } finally {
       setCloudBusy(false);
     }
@@ -885,10 +925,13 @@ export default function App() {
   const handleCloudPull = useCallback(async () => {
     if (!cloudUser) return;
     setCloudBusy(true);
+    setCloudFeedback(null);
     try {
       const data = await fetchOwnerCloudData(cloudUser.uid);
       if (data.stores.length === 0) {
-        notify('Aún no hay tiendas guardadas en la nube para esta cuenta.');
+        const msg = 'Aún no hay tiendas guardadas en la nube para esta cuenta.';
+        setCloudFeedback({ type: 'ok', text: msg });
+        notify(msg);
         return;
       }
       const mergeById = <T extends { id: string }>(current: T[], incoming: T[]): T[] => {
@@ -902,15 +945,66 @@ export default function App() {
       setShifts((prev) => mergeById(prev, data.shifts));
       setSales((prev) => mergeById(prev, data.sales));
       setCatalog((prev) => mergeById(prev, data.catalog));
-      notify(
-        `Recuperados ${data.stores.length} negocios, ${data.catalog.length} productos y ${data.sales.length} ventas.`
-      );
+      const msg = `Recuperados ${data.stores.length} negocios, ${data.catalog.length} productos y ${data.sales.length} ventas.`;
+      setCloudFeedback({ type: 'ok', text: msg });
+      notify(msg);
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Error al recuperar datos de la nube.');
+      const msg = err instanceof Error ? err.message : 'Error al recuperar datos de la nube.';
+      setCloudFeedback({ type: 'error', text: msg });
+      notify(msg);
     } finally {
       setCloudBusy(false);
     }
   }, [cloudUser, notify]);
+
+  const handleCloudWipeStores = useCallback(async () => {
+    if (!cloudUser) return;
+    setCloudBusy(true);
+    setCloudFeedback(null);
+    try {
+      const deleted = await wipeAllCloudStores(cloudUser);
+      setStores([]);
+      setEmployees([]);
+      setShifts([]);
+      setSales([]);
+      setCatalog([]);
+      setTrialConfig((prev) => ({
+        ...prev,
+        registeredTrialCount: 0,
+        updatedAt: new Date().toISOString(),
+      }));
+      setSession(null);
+      setScreen('role_selector');
+      const msg = `Nube limpiada: ${deleted} negocios borrados en Firebase y entorno local.`;
+      setCloudFeedback({ type: 'ok', text: msg });
+      notify(msg);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'No se pudo vaciar Firebase.';
+      setCloudFeedback({ type: 'error', text: msg });
+      notify(msg);
+    } finally {
+      setCloudBusy(false);
+    }
+  }, [cloudUser, notify]);
+
+  const handleCloudReleaseAuth = useCallback(async () => {
+    setCloudBusy(true);
+    setCloudFeedback(null);
+    try {
+      await releaseCloudAuthAccount();
+      setCloudUser(null);
+      const msg = 'Correo liberado en Firebase Auth. Ya puedes registrarte con Correo + PIN en el APK.';
+      setCloudFeedback({ type: 'ok', text: msg });
+      notify(msg);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'No se pudo liberar el correo en Firebase Auth.';
+      setCloudFeedback({ type: 'error', text: msg });
+      notify(msg);
+    } finally {
+      setCloudBusy(false);
+    }
+  }, [notify]);
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F5F6F8] text-slate-900">
@@ -1009,7 +1103,7 @@ export default function App() {
                   onVerifyOwnerPin={handleVerifyOwnerPin}
                   onAssignBarcode={handleAssignBarcode}
                   onDeleteCatalogItem={handleDeleteCatalogItem}
-                  onAdjustStock={handleAdjustStock}
+                  onSetStock={handleSetStock}
                   onUpdateStore={handleUpdateStore}
                   onAddEmployee={handleAddEmployee}
                   onToggleEmployeeActive={handleToggleEmployeeActive}
@@ -1035,15 +1129,40 @@ export default function App() {
                   cloudEmail={cloudUser?.email ?? null}
                   cloudBusy={cloudBusy}
                   cloudProjectId={FIREBASE_PROJECT_ID}
+                  cloudDatabaseId={FIRESTORE_DATABASE_ID}
+                  cloudFeedback={cloudFeedback}
                   onCloudSignIn={handleCloudSignIn}
                   onCloudSignOut={handleCloudSignOut}
                   onCloudPush={handleCloudPush}
                   onCloudPull={handleCloudPull}
+                  onCloudWipe={handleCloudWipeStores}
+                  onCloudReleaseAuth={handleCloudReleaseAuth}
+                  onClearLocalStores={handleDeleteAllStores}
                   onUpdateLicense={handleUpdateLicense}
                   onOpenCodeTab={openCodeFile}
                   onOpenAdminTab={() => setActiveTab('admin')}
+                  onOpenCloudTab={() => setActiveTab('cloud')}
                 />
               </div>
+            )}
+
+            {activeTab === 'cloud' && (
+              <CloudFirebaseView
+                stores={stores}
+                inspectedStore={activeStore}
+                cloudEmail={cloudUser?.email ?? null}
+                cloudBusy={cloudBusy}
+                cloudProjectId={FIREBASE_PROJECT_ID}
+                cloudDatabaseId={FIRESTORE_DATABASE_ID}
+                cloudFeedback={cloudFeedback}
+                onCloudSignIn={handleCloudSignIn}
+                onCloudSignOut={handleCloudSignOut}
+                onCloudPush={handleCloudPush}
+                onCloudPull={handleCloudPull}
+                onCloudWipe={handleCloudWipeStores}
+                onCloudReleaseAuth={handleCloudReleaseAuth}
+                onClearLocalStores={handleDeleteAllStores}
+              />
             )}
 
             {activeTab === 'code' && (
@@ -1071,6 +1190,7 @@ export default function App() {
                 onUpdateStore={handleUpdateStore}
                 onToggleEmployeeActive={handleToggleEmployeeActive}
                 onDeleteStore={handleDeleteStore}
+                onDeleteAllStores={handleDeleteAllStores}
                 onUpdateTrialCap={(nextCap) => {
                   setTrialConfig((prev) => ({
                     ...prev,

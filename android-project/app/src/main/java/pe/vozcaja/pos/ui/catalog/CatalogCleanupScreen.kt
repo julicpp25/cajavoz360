@@ -33,6 +33,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -106,6 +107,7 @@ fun CatalogCleanupScreen(
     var trackStock by remember { mutableStateOf(rubric.defaultTrackStock) }
     var stockText by remember { mutableStateOf("5") }
     var feedback by remember { mutableStateOf<String?>(null) }
+    val manualStockDrafts = remember { mutableStateMapOf<String, String>() }
 
     val createPhotoLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
@@ -170,6 +172,9 @@ fun CatalogCleanupScreen(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
             )
+            feedback?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 4.dp))
+            }
         }
 
         if (isOwner) {
@@ -343,17 +348,42 @@ fun CatalogCleanupScreen(
                 if (isOwner) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (item.trackStock) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                listOf(-1, 1, 5, 12).forEach { delta ->
-                                    OutlinedButton(onClick = {
-                                        scope.launch { repository.adjustProductStock(activeStore.id, item.id, delta) }
-                                    }) { Text(if (delta > 0) "+$delta" else "$delta") }
+                            val currentDraft = manualStockDrafts[item.id] ?: item.stock.toString()
+                            OutlinedTextField(
+                                value = currentDraft,
+                                onValueChange = { raw ->
+                                    if (raw.length <= 6 && raw.all(Char::isDigit)) {
+                                        manualStockDrafts[item.id] = raw
+                                    }
+                                },
+                                label = { Text("Stock") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    val nextStock = currentDraft.toIntOrNull()
+                                    if (nextStock == null) {
+                                        feedback = "Ingresa un número válido para el stock."
+                                    } else {
+                                        scope.launch {
+                                            repository.setProductStock(activeStore.id, item.id, nextStock)
+                                                .onSuccess {
+                                                    manualStockDrafts.remove(item.id)
+                                                    feedback = "Stock de ${item.name}: $nextStock"
+                                                }
+                                                .onFailure { err ->
+                                                    feedback = err.message ?: "No se pudo actualizar stock."
+                                                }
+                                        }
+                                    }
                                 }
-                            }
+                            ) { Text("Aplicar") }
                         } else {
                             Spacer(modifier = Modifier.weight(1f))
                         }

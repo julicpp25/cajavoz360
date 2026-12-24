@@ -122,10 +122,9 @@ fun AppNavHost(authViewModel: AuthViewModel = viewModel()) {
     name: 'AuthViewModel.kt',
     language: 'kotlin',
     category: 'ui',
-    summary: 'ViewModel de autenticación práctica Correo + PIN, Google opcional y rol Super Admin automático.',
+    summary: 'ViewModel de autenticación por Correo + PIN y rol Super Admin automático.',
     content: `package pe.vozcaja.pos.ui.auth
 
-import android.app.Activity
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
@@ -176,64 +175,7 @@ class AuthViewModel(
         }
     }
 
-    fun onGoogleAccountPicked(idToken: String, email: String) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(loading = true, errorMessage = null, infoMessage = null) }
-            repository.signInWithGoogleIdToken(idToken)
-                .onSuccess {
-                    _uiState.update {
-                        it.copy(
-                            loading = false,
-                            selectedGoogleEmail = email,
-                            infoMessage = "Cuenta Google vinculada: \$email"
-                        )
-                    }
-                    refreshTrialConfig()
-                }
-                .onFailure { err ->
-                    _uiState.update { it.copy(loading = false, errorMessage = err.message) }
-                }
-        }
-    }
-
-    fun signInWithGoogleCloud(activity: Activity, onExistingStore: (Store) -> Unit) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(loading = true, errorMessage = null, infoMessage = null) }
-            repository.signInWithGoogleBrowser(activity)
-                .onSuccess { (email, existingStore) ->
-                    if (existingStore != null) {
-                        val superAdmin = repository.isCurrentUserSuperAdmin(existingStore.ownerEmail) ||
-                            AppRoles.isSuperAdminEmail(existingStore.ownerEmail)
-                        _uiState.update {
-                            it.copy(
-                                loading = false,
-                                selectedGoogleEmail = email,
-                                activeStore = existingStore,
-                                activeShift = null,
-                                isOwnerSession = true,
-                                isSuperAdmin = superAdmin
-                            )
-                        }
-                        watchLicense(existingStore.id)
-                        onExistingStore(existingStore)
-                    } else {
-                        _uiState.update {
-                            it.copy(
-                                loading = false,
-                                selectedGoogleEmail = email,
-                                infoMessage = "Google conectado (\$email). Completa los datos y pulsa Crear negocio."
-                            )
-                        }
-                        refreshTrialConfig()
-                    }
-                }
-                .onFailure { err ->
-                    _uiState.update { it.copy(loading = false, errorMessage = err.message) }
-                }
-        }
-    }
-
-    fun onGooglePickerError(message: String) {
+    fun onAccountPickerMessage(message: String) {
         _uiState.update { it.copy(errorMessage = null, infoMessage = message) }
     }
 
@@ -355,6 +297,7 @@ class AuthViewModel(
 
     fun clearSession() {
         storeObserverJob?.cancel()
+        repository.signOut()
         _uiState.update {
             it.copy(
                 activeStore = null,
@@ -446,13 +389,11 @@ fun RoleSelectorScreen(
     name: 'OwnerAuthScreen.kt',
     language: 'kotlin',
     category: 'ui',
-    summary: 'Registro multitienda con Categoría, Sub-rubro, etiquetas y color dinámico, último correo recordado y botón Google inteligente.',
+    summary: 'Registro y acceso por Correo + PIN con Categoría, Sub-rubro, etiquetas dinámicas y selector nativo de correo.',
     content: `package pe.vozcaja.pos.ui.auth
 
 import android.accounts.AccountManager
 import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -471,14 +412,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -498,19 +436,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import pe.vozcaja.pos.core.rubric.RubricCatalog
 import pe.vozcaja.pos.data.model.Store
-
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -519,8 +450,6 @@ fun OwnerAuthScreen(
     onBack: () -> Unit,
     onSuccess: (Store) -> Unit
 ) {
-    val context = LocalContext.current
-    val activity = remember(context) { context.findActivity() }
     val state by viewModel.uiState.collectAsState()
 
     var mode by remember { mutableIntStateOf(0) } // 0 = Registrar, 1 = Ya tengo cuenta
@@ -542,7 +471,7 @@ fun OwnerAuthScreen(
             val chosenEmail = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
             if (!chosenEmail.isNullOrBlank()) {
                 email = chosenEmail
-                viewModel.onGooglePickerError("Correo seleccionado: \$chosenEmail")
+                viewModel.onAccountPickerMessage("Correo seleccionado: \$chosenEmail")
             }
         }
     }
@@ -567,7 +496,7 @@ fun OwnerAuthScreen(
 
         Text(text = "Cuenta de dueño", style = MaterialTheme.typography.headlineSmall)
         Text(
-            text = "Elige tu rubro para adaptar etiquetas y colores de tu negocio.",
+            text = "Ingresa con tu correo y un PIN numérico de 4 a 6 dígitos.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -586,39 +515,26 @@ fun OwnerAuthScreen(
             modifier = Modifier.fillMaxWidth()
         )
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            if (!viewModel.isPlaceholderFirebase() && activity != null) {
-                OutlinedButton(
-                    enabled = !state.loading,
-                    onClick = { viewModel.signInWithGoogleCloud(activity, onSuccess) },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Default.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.size(6.dp))
-                    Text("Entrar con Google")
-                }
-            }
-            OutlinedButton(
-                enabled = !state.loading,
-                onClick = {
-                    val intent = AccountManager.newChooseAccountIntent(
-                        null,
-                        null,
-                        arrayOf("com.google"),
-                        null,
-                        null,
-                        null,
-                        null
-                    )
-                    runCatching { accountChooserLauncher.launch(intent) }
-                        .onFailure {
-                            viewModel.onGooglePickerError("No se pudo abrir el selector del celular. Escribe tu correo arriba.")
-                        }
-                },
-                modifier = Modifier.weight(1f)
-            ) {
-                Text("Elegir correo")
-            }
+        OutlinedButton(
+            enabled = !state.loading,
+            onClick = {
+                val intent = AccountManager.newChooseAccountIntent(
+                    null,
+                    null,
+                    arrayOf("com.google"),
+                    null,
+                    null,
+                    null,
+                    null
+                )
+                runCatching { accountChooserLauncher.launch(intent) }
+                    .onFailure {
+                        viewModel.onAccountPickerMessage("No se pudo abrir el selector del celular. Escribe tu correo arriba.")
+                    }
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Elegir correo del celular")
         }
 
         if (mode == 0) {
@@ -757,8 +673,7 @@ fun OwnerAuthScreen(
         Spacer(modifier = Modifier.height(6.dp))
 
         Button(
-            enabled = !state.loading && email.contains("@") && pin.length in 4..6 &&
-                (mode == 1 || storeName.trim().length >= 2),
+            enabled = !state.loading,
             onClick = {
                 if (mode == 0) {
                     viewModel.registerOwnerStore(
@@ -1039,10 +954,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -1050,13 +967,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -1072,7 +995,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -1091,6 +1017,7 @@ fun MyStoreScreen(
 ) {
     val activeStore = store ?: return
     val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val employees by repository.observeEmployees(activeStore.id).collectAsState(initial = emptyList())
     val rubric = remember(activeStore.rubricId, activeStore.category) {
@@ -1100,6 +1027,7 @@ fun MyStoreScreen(
     var rubricMenuOpen by remember { mutableStateOf(false) }
     var newEmpName by remember { mutableStateOf("") }
     var newEmpPin by remember { mutableStateOf("") }
+    var showStoreCode by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
 
     val restoreLauncher = rememberLauncherForActivityResult(
@@ -1126,10 +1054,58 @@ fun MyStoreScreen(
         item {
             Text(activeStore.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             Text(
-                text = "Código: \${activeStore.code} · \${activeStore.subCategory}",
+                text = activeStore.subCategory.ifBlank { activeStore.category },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Código para vincular colaborador",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (showStoreCode) activeStore.code else "•••-••••",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            IconButton(onClick = { showStoreCode = !showStoreCode }) {
+                                Icon(
+                                    imageVector = if (showStoreCode) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = if (showStoreCode) "Ocultar código" else "Ver código"
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    clipboardManager.setText(AnnotatedString(activeStore.code))
+                                    feedback = "Código copiado: \${activeStore.code}"
+                                }
+                            ) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Copiar")
+                            }
+                        }
+                    }
+                    feedback?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
         }
 
         item {
@@ -1688,7 +1664,7 @@ fun ShiftPosScreen(
             Column(modifier = Modifier.weight(1f)) {
                 Text(activeStore.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Text(
-                    text = "\${rubric.labelStaff}: \${shift?.employeeName ?: "Dueño"} · \${activeStore.code} · \${savedSales.size} ventas",
+                    text = "\${rubric.labelStaff}: \${shift?.employeeName ?: "Dueño"} · \${savedSales.size} ventas",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -2031,6 +2007,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -2104,6 +2081,7 @@ fun CatalogCleanupScreen(
     var trackStock by remember { mutableStateOf(rubric.defaultTrackStock) }
     var stockText by remember { mutableStateOf("5") }
     var feedback by remember { mutableStateOf<String?>(null) }
+    val manualStockDrafts = remember { mutableStateMapOf<String, String>() }
 
     val createPhotoLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
@@ -2168,6 +2146,9 @@ fun CatalogCleanupScreen(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
             )
+            feedback?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 4.dp))
+            }
         }
 
         if (isOwner) {
@@ -2341,17 +2322,42 @@ fun CatalogCleanupScreen(
                 if (isOwner) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (item.trackStock) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                listOf(-1, 1, 5, 12).forEach { delta ->
-                                    OutlinedButton(onClick = {
-                                        scope.launch { repository.adjustProductStock(activeStore.id, item.id, delta) }
-                                    }) { Text(if (delta > 0) "+\$delta" else "\$delta") }
+                            val currentDraft = manualStockDrafts[item.id] ?: item.stock.toString()
+                            OutlinedTextField(
+                                value = currentDraft,
+                                onValueChange = { raw ->
+                                    if (raw.length <= 6 && raw.all(Char::isDigit)) {
+                                        manualStockDrafts[item.id] = raw
+                                    }
+                                },
+                                label = { Text("Stock") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    val nextStock = currentDraft.toIntOrNull()
+                                    if (nextStock == null) {
+                                        feedback = "Ingresa un número válido para el stock."
+                                    } else {
+                                        scope.launch {
+                                            repository.setProductStock(activeStore.id, item.id, nextStock)
+                                                .onSuccess {
+                                                    manualStockDrafts.remove(item.id)
+                                                    feedback = "Stock de \${item.name}: \$nextStock"
+                                                }
+                                                .onFailure { err ->
+                                                    feedback = err.message ?: "No se pudo actualizar stock."
+                                                }
+                                        }
+                                    }
                                 }
-                            }
+                            ) { Text("Aplicar") }
                         } else {
                             Spacer(modifier = Modifier.weight(1f))
                         }
@@ -2889,7 +2895,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -2918,6 +2926,8 @@ fun AdminDashboardScreen(
 ) {
     val scope = rememberCoroutineScope()
     var filterPlan by remember { mutableStateOf<String?>(null) }
+    var confirmWipeAll by remember { mutableStateOf(false) }
+    var adminFeedback by remember { mutableStateOf<String?>(null) }
     val stores by repository.observeAllStores(filterPlan).collectAsState(initial = emptyList())
 
     Column(
@@ -2938,6 +2948,16 @@ fun AdminDashboardScreen(
             OutlinedButton(onClick = { filterPlan = null }) { Text("Todas") }
             OutlinedButton(onClick = { filterPlan = LicensePlan.FREE_TRIAL }) { Text("free_trial") }
             OutlinedButton(onClick = { filterPlan = LicensePlan.FREE }) { Text("free") }
+            if (stores.isNotEmpty()) {
+                OutlinedButton(
+                    onClick = { confirmWipeAll = true },
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) { Text("Vaciar") }
+            }
+        }
+
+        adminFeedback?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
         }
 
         if (stores.isEmpty()) {
@@ -2982,6 +3002,30 @@ fun AdminDashboardScreen(
                 }
             }
         }
+    }
+
+    if (confirmWipeAll) {
+        AlertDialog(
+            onDismissRequest = { confirmWipeAll = false },
+            title = { Text("Borrar todos los negocios") },
+            text = { Text("Se eliminarán todas las tiendas, códigos y datos registrados en Firebase.") },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    onClick = {
+                        confirmWipeAll = false
+                        scope.launch {
+                            repository.deleteAllStoresAndCodes()
+                                .onSuccess { count -> adminFeedback = "Se borraron \$count negocios." }
+                                .onFailure { err -> adminFeedback = err.message ?: "Error al borrar." }
+                        }
+                    }
+                ) { Text("Sí, vaciar todo") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmWipeAll = false }) { Text("Cancelar") }
+            }
+        )
     }
 }
 `,

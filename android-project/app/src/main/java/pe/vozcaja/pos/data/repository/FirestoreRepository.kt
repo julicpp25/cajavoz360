@@ -1,16 +1,17 @@
 package pe.vozcaja.pos.data.repository
 
-import android.app.Activity
+import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
+import com.google.firebase.auth.FirebaseAuthInvalidUserException
 import com.google.firebase.auth.FirebaseAuthUserCollisionException
-import com.google.firebase.auth.GoogleAuthProvider
-import com.google.firebase.auth.OAuthProvider
+import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -51,34 +52,8 @@ class FirestoreRepository(
 
     fun getLastOwnerEmail(): String = LocalDemoMemory.getLastOwnerEmail()
 
-    suspend fun signInWithGoogleIdToken(idToken: String): Result<String> = runCatching {
-        val credential = GoogleAuthProvider.getCredential(idToken, null)
-        val result = auth.signInWithCredential(credential).await()
-        result.user?.uid ?: error("No se pudo autenticar la cuenta de Google.")
-    }
-
-    /**
-     * Inicia sesión con Google usando el flujo web seguro de Firebase Auth (no requiere SHA-1).
-     * Devuelve el correo autenticado y, si ya existe una tienda en Firestore, la carga de inmediato.
-     */
-    suspend fun signInWithGoogleBrowser(activity: Activity): Result<Pair<String, Store?>> = runCatching {
-        val pending = auth.pendingAuthResult
-        val authResult = if (pending != null) {
-            pending.await()
-        } else {
-            val provider = OAuthProvider.newBuilder("google.com")
-                .addCustomParameter("prompt", "select_account")
-                .build()
-            auth.startActivityForSignInWithProvider(activity, provider).await()
-        }
-        val user = authResult.user ?: error("No se pudo iniciar sesión con Google.")
-        val email = user.email?.trim().orEmpty()
-        if (email.isNotBlank()) LocalDemoMemory.saveLastOwnerEmail(email)
-        val existingSnap = storesRef.whereEqualTo("ownerUid", user.uid).limit(1).get().await()
-        val existingStore = existingSnap.documents.firstOrNull()?.let { doc ->
-            doc.toObject(Store::class.java)?.copy(id = doc.id)
-        }
-        Pair(email, existingStore)
+    fun signOut() {
+        runCatching { auth.signOut() }
     }
 
     suspend fun isCurrentUserSuperAdmin(emailHint: String? = null): Boolean {
@@ -90,6 +65,22 @@ class FirestoreRepository(
             val snap = adminsRef.document(uid).get().await()
             snap.exists() && snap.getString("role") == "superadmin"
         }.getOrDefault(false)
+    }
+
+    private suspend fun createOrSignInEmailAccount(email: String, authPass: String): FirebaseUser {
+        return try {
+            val created = auth.createUserWithEmailAndPassword(email, authPass).await()
+            created.user ?: error("No se pudo crear la cuenta.")
+        } catch (_: FirebaseAuthUserCollisionException) {
+            val signedIn = try {
+                auth.signInWithEmailAndPassword(email, authPass).await()
+            } catch (_: Exception) {
+                throw IllegalStateException(
+                    "Este correo ya existe en Firebase con otro PIN o sin contraseña. Entra en 'Ya tengo cuenta' con tu PIN original o libera el correo en Nube Firebase."
+                )
+            }
+            signedIn.user ?: error("No se pudo acceder con ese correo.")
+        }
     }
 
     /**
@@ -107,8 +98,18 @@ class FirestoreRepository(
         accentColor: String = "#0E7C5B"
     ): Result<Store> = runCatching {
         val email = emailRaw.trim().lowercase(Locale.US)
+        val cleanName = name.trim().take(80)
+        val cleanWhatsapp = whatsapp.trim()
+            .filter { it.isDigit() || it == '+' }
+            .take(24)
+            .ifBlank { "51900000000" }
+        val cleanCategory = category.trim().take(80).ifBlank { "Alimentos y bebidas" }
+        val cleanSubCategory = subCategory.trim().take(80).ifBlank { "Bodega / Minimarket" }
+        val cleanRubricId = rubricId.trim().take(64).ifBlank { "food_retail" }
+        val cleanAccentColor = accentColor.trim().take(16).ifBlank { "#0E7C5B" }
+
         require(email.contains("@") && email.contains(".")) { "Ingresa un correo válido." }
-        require(name.trim().length >= 2) { "Ingresa el nombre de tu negocio." }
+        require(cleanName.length >= 2) { "Ingresa el nombre de tu negocio (mínimo 2 letras)." }
         require(PinHasher.isValidPinFormat(plainPin)) { "El PIN debe tener entre 4 y 6 dígitos." }
 
         LocalDemoMemory.saveLastOwnerEmail(email)
@@ -116,38 +117,32 @@ class FirestoreRepository(
         if (isUsingPlaceholderFirebase()) {
             return@runCatching LocalDemoMemory.registerStore(
                 email = email,
-                name = name.trim(),
-                whatsapp = whatsapp.trim(),
+                name = cleanName,
+                whatsapp = cleanWhatsapp,
                 pin = plainPin,
-                category = category,
-                subCategory = subCategory,
-                rubricId = rubricId,
-                accentColor = accentColor
+                category = cleanCategory,
+                subCategory = cleanSubCategory,
+                rubricId = cleanRubricId,
+                accentColor = cleanAccentColor
             )
         }
 
         val authPass = PinHasher.deriveAuthPassword(email, plainPin)
         val currentUser = auth.currentUser
         val authedUser = if (currentUser != null && currentUser.email.equals(email, ignoreCase = true)) {
-            currentUser
-        } else {
-            try {
-                val created = auth.createUserWithEmailAndPassword(email, authPass).await()
-                created.user ?: error("No se pudo crear la cuenta.")
-            } catch (_: FirebaseAuthUserCollisionException) {
-                // El correo ya existe en Firebase Auth (por ejemplo desde Google Web o intento previo)
-                val signedIn = try {
-                    auth.signInWithEmailAndPassword(email, authPass).await()
-                } catch (_: Exception) {
-                    throw IllegalStateException(
-                        "Este correo ya está registrado con Google o con otro PIN. Pulsa 'Entrar con Google' arriba o entra en 'Ya tengo cuenta' con tu PIN original."
-                    )
-                }
-                signedIn.user ?: error("No se pudo acceder con ese correo.")
+            val validSession = runCatching { currentUser.reload().await() }.isSuccess
+            if (validSession) {
+                currentUser
+            } else {
+                auth.signOut()
+                createOrSignInEmailAccount(email, authPass)
             }
+        } else {
+            if (currentUser != null) auth.signOut()
+            createOrSignInEmailAccount(email, authPass)
         }
         val uid = authedUser.uid
-        val verifiedEmail = authedUser.email ?: email
+        val verifiedEmail = (authedUser.email ?: email).trim().lowercase(Locale.US)
 
         // Si ya tenía una tienda creada bajo este UID, la devolvemos en lugar de duplicarla
         val existingSnap = storesRef.whereEqualTo("ownerUid", uid).limit(1).get().await()
@@ -156,13 +151,8 @@ class FirestoreRepository(
             if (existingStore != null) return@runCatching existingStore
         }
 
-        // Si entró con Google, vinculamos también Correo + PIN para futuros accesos
-        runCatching {
-            authedUser.linkWithCredential(EmailAuthProvider.getCredential(verifiedEmail, authPass)).await()
-        }
-
         val pinHash = PinHasher.hashPin(plainPin)
-        val storeCode = generateUniqueStoreCode(name)
+        val storeCode = generateUniqueStoreCode(cleanName)
         val storeDocRef = storesRef.document()
         val codeDocRef = storeCodesRef.document(storeCode)
         val now = Timestamp.now()
@@ -181,14 +171,14 @@ class FirestoreRepository(
 
             val payload = hashMapOf(
                 "code" to storeCode,
-                "name" to name.trim(),
-                "category" to category,
-                "subCategory" to subCategory,
-                "rubricId" to rubricId,
-                "accentColor" to accentColor,
+                "name" to cleanName,
+                "category" to cleanCategory,
+                "subCategory" to cleanSubCategory,
+                "rubricId" to cleanRubricId,
+                "accentColor" to cleanAccentColor,
                 "ownerUid" to uid,
                 "ownerEmail" to verifiedEmail,
-                "whatsapp" to whatsapp.trim(),
+                "whatsapp" to cleanWhatsapp,
                 "pinHash" to pinHash,
                 "licenseStatus" to LicenseStatus.ACTIVE,
                 "licensePlan" to LicensePlan.FREE_TRIAL,
@@ -210,14 +200,14 @@ class FirestoreRepository(
         Store(
             id = storeDocRef.id,
             code = storeCode,
-            name = name.trim(),
-            category = category,
-            subCategory = subCategory,
-            rubricId = rubricId,
-            accentColor = accentColor,
+            name = cleanName,
+            category = cleanCategory,
+            subCategory = cleanSubCategory,
+            rubricId = cleanRubricId,
+            accentColor = cleanAccentColor,
             ownerUid = uid,
             ownerEmail = verifiedEmail,
-            whatsapp = whatsapp.trim(),
+            whatsapp = cleanWhatsapp,
             pinHash = pinHash,
             licenseStatus = LicenseStatus.ACTIVE,
             licensePlan = LicensePlan.FREE_TRIAL,
@@ -229,7 +219,7 @@ class FirestoreRepository(
 
     suspend fun loginOwnerWithEmailAndPin(emailRaw: String, plainPin: String): Result<Store> = runCatching {
         val email = emailRaw.trim().lowercase(Locale.US)
-        require(email.contains("@")) { "Ingresa un correo válido." }
+        require(email.contains("@") && email.contains(".")) { "Ingresa un correo válido." }
         require(PinHasher.isValidPinFormat(plainPin)) { "El PIN debe tener entre 4 y 6 dígitos." }
 
         LocalDemoMemory.saveLastOwnerEmail(email)
@@ -240,26 +230,37 @@ class FirestoreRepository(
 
         val authPass = PinHasher.deriveAuthPassword(email, plainPin)
         val currentUser = auth.currentUser
-        val authedUser = if (currentUser != null && currentUser.email.equals(email, ignoreCase = true)) {
-            currentUser
-        } else {
-            try {
-                val signIn = auth.signInWithEmailAndPassword(email, authPass).await()
-                signIn.user ?: error("No se pudo iniciar sesión.")
-            } catch (_: FirebaseAuthInvalidCredentialsException) {
-                throw IllegalStateException(
-                    "PIN incorrecto o cuenta vinculada con Google. Pulsa 'Entrar con Google' arriba o verifica tu PIN."
-                )
-            } catch (_: Exception) {
-                throw IllegalStateException(
-                    "No se pudo verificar correo y PIN. Si te registraste con Google, pulsa 'Entrar con Google' arriba."
-                )
+        if (currentUser != null && !currentUser.email.equals(email, ignoreCase = true)) {
+            auth.signOut()
+        }
+
+        val authedUser = try {
+            val signIn = auth.signInWithEmailAndPassword(email, authPass).await()
+            signIn.user ?: error("No se pudo iniciar sesión.")
+        } catch (err: FirebaseNetworkException) {
+            val offlineSameUser = auth.currentUser
+            if (offlineSameUser != null && offlineSameUser.email.equals(email, ignoreCase = true)) {
+                offlineSameUser
+            } else {
+                throw IllegalStateException("Sin conexión a internet para validar tu correo por primera vez.", err)
             }
+        } catch (_: FirebaseAuthInvalidUserException) {
+            throw IllegalStateException(
+                "No existe cuenta registrada con ese correo. Cambia a 'Registrar negocio' para crearla."
+            )
+        } catch (_: FirebaseAuthInvalidCredentialsException) {
+            throw IllegalStateException(
+                "Correo o PIN incorrecto. Si el correo existía de un ingreso anterior sin PIN, libéralo desde Nube Firebase."
+            )
+        } catch (err: Exception) {
+            throw IllegalStateException(
+                err.message ?: "No se pudo verificar correo y PIN."
+            )
         }
 
         val query = storesRef.whereEqualTo("ownerUid", authedUser.uid).limit(1).get().await()
         val doc = query.documents.firstOrNull()
-            ?: error("Tu correo está conectado pero aún no tiene tienda en la nube. Cambia a la pestaña 'Registrar negocio' para crearla.")
+            ?: error("Tu correo está conectado pero aún no tiene negocio en la nube. Cambia a 'Registrar negocio' para crearlo.")
         val store = doc.toObject(Store::class.java)?.copy(id = doc.id)
             ?: error("Error al leer los datos de la tienda.")
 
@@ -273,20 +274,6 @@ class FirestoreRepository(
             ).await()
         }
         store
-    }
-
-    suspend fun registerStore(
-        name: String,
-        whatsapp: String,
-        plainPin: String
-    ): Result<Store> {
-        val email = auth.currentUser?.email ?: error("Selecciona una cuenta o ingresa tu correo.")
-        return registerStoreWithEmailAndPin(email, name, whatsapp, plainPin)
-    }
-
-    suspend fun loginOwnerWithPin(plainPin: String): Result<Store> {
-        val email = auth.currentUser?.email ?: error("Ingresa tu correo o elige tu cuenta Google.")
-        return loginOwnerWithEmailAndPin(email, plainPin)
     }
 
     /**
@@ -565,19 +552,40 @@ class FirestoreRepository(
         storesRef.document(storeId).collection("catalog").document(itemId).delete().await()
     }
 
-    suspend fun adjustProductStock(storeId: String, itemId: String, delta: Int): Result<Unit> = runCatching {
+    suspend fun setProductStock(storeId: String, itemId: String, newStock: Int): Result<Unit> = runCatching {
+        val safeStock = newStock.coerceIn(0, 999999)
         if (isUsingPlaceholderFirebase()) {
-            LocalDemoMemory.adjustStock(storeId, itemId, delta)
+            LocalDemoMemory.setStock(storeId, itemId, safeStock)
             return@runCatching
         }
         storesRef.document(storeId).collection("catalog").document(itemId)
             .update(
                 mapOf(
                     "trackStock" to true,
-                    "stock" to FieldValue.increment(delta.toLong()),
+                    "stock" to safeStock,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
+    }
+
+    suspend fun adjustProductStock(storeId: String, itemId: String, delta: Int): Result<Unit> = runCatching {
+        if (isUsingPlaceholderFirebase()) {
+            LocalDemoMemory.adjustStock(storeId, itemId, delta)
+            return@runCatching
+        }
+        val docRef = storesRef.document(storeId).collection("catalog").document(itemId)
+        db.runTransaction { tx ->
+            val current = (tx.get(docRef).getLong("stock") ?: 0L).toInt()
+            val next = (current + delta).coerceIn(0, 999999)
+            tx.update(
+                docRef,
+                mapOf(
+                    "trackStock" to true,
+                    "stock" to next,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+        }.await()
     }
 
     fun buildBackupJson(storeId: String): String = LocalDemoMemory.exportBackupJson(storeId)
@@ -720,11 +728,31 @@ class FirestoreRepository(
                 .orderBy("createdAt", Query.Direction.DESCENDING)
                 .limit(200)
         }
-        val reg = query.addSnapshotListener { snap, _ ->
+        var fallbackReg: com.google.firebase.firestore.ListenerRegistration? = null
+        val reg = query.addSnapshotListener { snap, err ->
+            if (err != null) {
+                val uid = auth.currentUser?.uid
+                if (uid != null && fallbackReg == null) {
+                    fallbackReg = storesRef.whereEqualTo("ownerUid", uid)
+                        .addSnapshotListener { ownSnap, _ ->
+                            val ownStores = ownSnap?.documents
+                                ?.mapNotNull { it.toObject(Store::class.java)?.copy(id = it.id) }
+                                ?.filter { filterPlan.isNullOrBlank() || it.licensePlan == filterPlan }
+                                .orEmpty()
+                            trySend(ownStores)
+                        }
+                } else {
+                    trySend(emptyList())
+                }
+                return@addSnapshotListener
+            }
             val stores = snap?.documents?.mapNotNull { it.toObject(Store::class.java)?.copy(id = it.id) }.orEmpty()
             trySend(stores)
         }
-        awaitClose { reg.remove() }
+        awaitClose {
+            reg.remove()
+            fallbackReg?.remove()
+        }
     }
 
     suspend fun getTrialConfig(): TrialConfig {
@@ -768,6 +796,42 @@ class FirestoreRepository(
             batch.delete(storeCodesRef.document(store.code))
             batch.delete(storesRef.document(store.id))
         }.await()
+    }
+
+    suspend fun deleteAllStoresAndCodes(): Result<Int> = runCatching {
+        if (isUsingPlaceholderFirebase()) {
+            return@runCatching LocalDemoMemory.clearAllStores()
+        }
+        val snap = storesRef.limit(200).get().await()
+        var deleted = 0
+        for (storeDoc in snap.documents) {
+            val store = storeDoc.toObject(Store::class.java)
+            for (sub in listOf("employees", "shifts", "sales", "catalog")) {
+                val subSnap = storeDoc.reference.collection(sub).limit(200).get().await()
+                if (!subSnap.isEmpty) {
+                    db.runBatch { b ->
+                        subSnap.documents.forEach { b.delete(it.reference) }
+                    }.await()
+                }
+            }
+            db.runBatch { b ->
+                store?.code?.takeIf { it.isNotBlank() }?.let { b.delete(storeCodesRef.document(it)) }
+                b.delete(storeDoc.reference)
+            }.await()
+            deleted++
+        }
+        runCatching {
+            trialConfigRef.set(
+                mapOf(
+                    "trialCap" to 100,
+                    "registeredTrialCount" to 0,
+                    "supportWhatsapp" to "51987654321",
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                SetOptions.merge()
+            ).await()
+        }
+        deleted
     }
 
     private suspend fun generateUniqueStoreCode(storeName: String): String {
@@ -985,11 +1049,21 @@ object LocalDemoMemory {
         persistToPrefs()
     }
 
+    fun setStock(storeId: String, itemId: String, newStock: Int) {
+        val cFlow = catalogByStore.getOrPut(storeId) { kotlinx.coroutines.flow.MutableStateFlow(emptyList()) }
+        val now = Timestamp.now()
+        val safe = newStock.coerceIn(0, 999999)
+        cFlow.value = cFlow.value.map {
+            if (it.id == itemId) it.copy(trackStock = true, stock = safe, updatedAt = now) else it
+        }
+        persistToPrefs()
+    }
+
     fun adjustStock(storeId: String, itemId: String, delta: Int) {
         val cFlow = catalogByStore.getOrPut(storeId) { kotlinx.coroutines.flow.MutableStateFlow(emptyList()) }
         val now = Timestamp.now()
         cFlow.value = cFlow.value.map {
-            if (it.id == itemId) it.copy(trackStock = true, stock = (it.stock + delta).coerceAtLeast(0), updatedAt = now) else it
+            if (it.id == itemId) it.copy(trackStock = true, stock = (it.stock + delta).coerceIn(0, 999999), updatedAt = now) else it
         }
         persistToPrefs()
     }
@@ -1082,6 +1156,17 @@ object LocalDemoMemory {
         catalogByStore.remove(storeId)
         shiftsByStore.remove(storeId)
         persistToPrefs()
+    }
+
+    fun clearAllStores(): Int {
+        val count = stores.size
+        stores.clear()
+        employees.clear()
+        salesByStore.clear()
+        catalogByStore.clear()
+        shiftsByStore.clear()
+        persistToPrefs()
+        return count
     }
 
     fun getEmployees(storeId: String): List<Employee> = employees[storeId]?.toList().orEmpty()

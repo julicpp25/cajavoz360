@@ -1,8 +1,10 @@
 import { initializeApp } from 'firebase/app';
 import {
+  deleteUser,
   getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
+  reauthenticateWithPopup,
   signInWithPopup,
   signOut,
   type User,
@@ -383,3 +385,70 @@ export async function deleteCloudCatalogItem(storeId: string, itemId: string): P
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+export async function wipeAllCloudStores(user: User): Promise<number> {
+  const storesPath = 'stores';
+  try {
+    const isAdminEmail =
+      user.email?.trim().toLowerCase() === 'juliocporrasp1985@gmail.com' &&
+      user.emailVerified;
+    const storesQuery = isAdminEmail
+      ? query(collection(db, storesPath), limit(200))
+      : query(collection(db, storesPath), where('ownerUid', '==', user.uid), limit(100));
+    const storesSnap = await getDocs(storesQuery);
+    let deletedCount = 0;
+
+    for (const storeDoc of storesSnap.docs) {
+      const storeId = storeDoc.id;
+      const storeData = storeDoc.data();
+      const subCollections = ['employees', 'shifts', 'sales', 'catalog'] as const;
+
+      for (const sub of subCollections) {
+        const subSnap = await getDocs(
+          query(collection(db, `stores/${storeId}/${sub}`), limit(500))
+        );
+        for (const child of subSnap.docs) {
+          await deleteDoc(child.ref);
+        }
+      }
+
+      const storeCode = typeof storeData.code === 'string' ? storeData.code : '';
+      if (storeCode) {
+        await deleteDoc(doc(db, 'storeCodes', storeCode)).catch(() => undefined);
+      }
+      await deleteDoc(storeDoc.ref);
+      deletedCount++;
+    }
+
+    if (isAdminEmail) {
+      await setDoc(
+        doc(db, 'config', 'trial'),
+        {
+          trialCap: 100,
+          registeredTrialCount: 0,
+          supportWhatsapp: '51987654321',
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      ).catch(() => undefined);
+    }
+
+    return deletedCount;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, storesPath);
+  }
+}
+
+export async function releaseCloudAuthAccount(): Promise<void> {
+  const current = auth.currentUser;
+  if (!current) return;
+  try {
+    await deleteUser(current);
+  } catch {
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    await reauthenticateWithPopup(current, provider);
+    await deleteUser(current);
+  }
+}
+

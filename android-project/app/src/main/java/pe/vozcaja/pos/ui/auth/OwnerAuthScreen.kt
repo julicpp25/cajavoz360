@@ -2,8 +2,6 @@ package pe.vozcaja.pos.ui.auth
 
 import android.accounts.AccountManager
 import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -22,14 +20,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -49,19 +44,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import pe.vozcaja.pos.core.rubric.RubricCatalog
 import pe.vozcaja.pos.data.model.Store
-
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -70,8 +58,6 @@ fun OwnerAuthScreen(
     onBack: () -> Unit,
     onSuccess: (Store) -> Unit
 ) {
-    val context = LocalContext.current
-    val activity = remember(context) { context.findActivity() }
     val state by viewModel.uiState.collectAsState()
 
     var mode by remember { mutableIntStateOf(0) } // 0 = Registrar, 1 = Ya tengo cuenta
@@ -93,7 +79,7 @@ fun OwnerAuthScreen(
             val chosenEmail = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
             if (!chosenEmail.isNullOrBlank()) {
                 email = chosenEmail
-                viewModel.onGooglePickerError("Correo seleccionado: $chosenEmail")
+                viewModel.onAccountPickerMessage("Correo seleccionado: $chosenEmail")
             }
         }
     }
@@ -118,7 +104,7 @@ fun OwnerAuthScreen(
 
         Text(text = "Cuenta de dueño", style = MaterialTheme.typography.headlineSmall)
         Text(
-            text = "Elige tu rubro para adaptar etiquetas y colores de tu negocio.",
+            text = "Ingresa con tu correo y un PIN numérico de 4 a 6 dígitos.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -137,39 +123,26 @@ fun OwnerAuthScreen(
             modifier = Modifier.fillMaxWidth()
         )
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            if (!viewModel.isPlaceholderFirebase() && activity != null) {
-                OutlinedButton(
-                    enabled = !state.loading,
-                    onClick = { viewModel.signInWithGoogleCloud(activity, onSuccess) },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Default.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.size(6.dp))
-                    Text("Entrar con Google")
-                }
-            }
-            OutlinedButton(
-                enabled = !state.loading,
-                onClick = {
-                    val intent = AccountManager.newChooseAccountIntent(
-                        null,
-                        null,
-                        arrayOf("com.google"),
-                        null,
-                        null,
-                        null,
-                        null
-                    )
-                    runCatching { accountChooserLauncher.launch(intent) }
-                        .onFailure {
-                            viewModel.onGooglePickerError("No se pudo abrir el selector del celular. Escribe tu correo arriba.")
-                        }
-                },
-                modifier = Modifier.weight(1f)
-            ) {
-                Text("Elegir correo")
-            }
+        OutlinedButton(
+            enabled = !state.loading,
+            onClick = {
+                val intent = AccountManager.newChooseAccountIntent(
+                    null,
+                    null,
+                    arrayOf("com.google"),
+                    null,
+                    null,
+                    null,
+                    null
+                )
+                runCatching { accountChooserLauncher.launch(intent) }
+                    .onFailure {
+                        viewModel.onAccountPickerMessage("No se pudo abrir el selector del celular. Escribe tu correo arriba.")
+                    }
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Elegir correo del celular")
         }
 
         if (mode == 0) {
@@ -308,8 +281,7 @@ fun OwnerAuthScreen(
         Spacer(modifier = Modifier.height(6.dp))
 
         Button(
-            enabled = !state.loading && email.contains("@") && pin.length in 4..6 &&
-                (mode == 1 || storeName.trim().length >= 2),
+            enabled = !state.loading,
             onClick = {
                 if (mode == 0) {
                     viewModel.registerOwnerStore(

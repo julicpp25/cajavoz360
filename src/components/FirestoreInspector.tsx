@@ -1,5 +1,16 @@
 import { useMemo, useState } from 'react';
-import { ArrowRight, Cloud, Download, Lock, LogOut, ShieldCheck, Upload } from 'lucide-react';
+import {
+  ArrowRight,
+  Cloud,
+  Download,
+  ExternalLink,
+  Lock,
+  LogOut,
+  ShieldCheck,
+  Trash2,
+  Upload,
+  UserX,
+} from 'lucide-react';
 import type {
   ActiveSession,
   CatalogItemDoc,
@@ -24,13 +35,19 @@ interface FirestoreInspectorProps {
   cloudEmail: string | null;
   cloudBusy: boolean;
   cloudProjectId: string;
+  cloudDatabaseId: string;
+  cloudFeedback: { type: 'ok' | 'error'; text: string } | null;
   onCloudSignIn: () => void;
   onCloudSignOut: () => void;
   onCloudPush: () => void;
   onCloudPull: () => void;
+  onCloudWipe: () => void;
+  onCloudReleaseAuth: () => void;
+  onClearLocalStores: () => void;
   onUpdateLicense: (storeId: string, status: LicenseStatus) => void;
   onOpenCodeTab: (path: string) => void;
   onOpenAdminTab: () => void;
+  onOpenCloudTab: () => void;
 }
 
 export function FirestoreInspector({
@@ -45,17 +62,25 @@ export function FirestoreInspector({
   cloudEmail,
   cloudBusy,
   cloudProjectId,
+  cloudDatabaseId,
+  cloudFeedback,
   onCloudSignIn,
   onCloudSignOut,
   onCloudPush,
   onCloudPull,
+  onCloudWipe,
+  onCloudReleaseAuth,
+  onClearLocalStores,
   onUpdateLicense,
   onOpenCodeTab,
   onOpenAdminTab,
+  onOpenCloudTab,
 }: FirestoreInspectorProps) {
   const [collectionView, setCollectionView] = useState<
     'store' | 'employees' | 'shifts' | 'sales' | 'catalog'
   >('store');
+  const [confirmWipe, setConfirmWipe] = useState(false);
+  const [confirmReleaseAuth, setConfirmReleaseAuth] = useState(false);
 
   const freeTrialCount = useMemo(
     () => stores.filter((s) => s.licensePlan === 'free_trial').length,
@@ -138,9 +163,9 @@ export function FirestoreInspector({
           Base POS Android lista para compilar en APK
         </h1>
         <p className="mt-2 text-sm text-slate-600 max-w-2xl leading-relaxed">
-          Interactúa con el teléfono para probar el registro de dueño (Google + PIN con hash
-          PBKDF2), acceso de colaborador, dictado por voz en soles, cierre por WhatsApp y bloqueo
-          por licencia en tiempo real.
+          Interactúa con el teléfono para probar el registro de dueño (Correo + PIN con hash
+          PBKDF2), acceso de colaborador con código ocultable, dictado por voz en soles, cierre por
+          WhatsApp y bloqueo por licencia en tiempo real.
         </p>
       </div>
 
@@ -172,61 +197,182 @@ export function FirestoreInspector({
         </div>
       </div>
 
-      {/* Firebase Cloud Sync Card */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0">
-          <div className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
-            <Cloud className="w-4 h-4 text-[#0E7C5B] shrink-0" />
-            Nube Firebase ({cloudProjectId})
+      {/* Firebase Cloud Sync & Cleanup Card */}
+      <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
+              <Cloud className="w-4 h-4 text-[#0E7C5B] shrink-0" />
+              Nube Firebase ({cloudProjectId})
+            </div>
+            <div className="text-xs text-slate-500 mt-0.5 truncate">
+              {cloudEmail
+                ? `Conectado como ${cloudEmail} · puedes vaciar negocios o liberar tu correo Auth.`
+                : 'Conecta tu cuenta para vaciar negocios en la nube o liberar un correo bloqueado.'}
+            </div>
           </div>
-          <div className="text-xs text-slate-500 mt-0.5 truncate">
-            {cloudEmail
-              ? `Conectado como ${cloudEmail} · tus datos sobreviven reinstalaciones.`
-              : 'Conecta tu cuenta Google para guardar y recuperar tiendas, productos y ventas.'}
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {!cloudEmail ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href={`https://console.firebase.google.com/project/${cloudProjectId}/firestore/databases/${cloudDatabaseId}/data`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-medium flex items-center gap-1 whitespace-nowrap"
+            >
+              Console
+              <ExternalLink className="w-3 h-3 text-slate-400" />
+            </a>
             <button
               type="button"
-              disabled={cloudBusy}
-              onClick={onCloudSignIn}
-              className="px-3 py-1.5 rounded-lg bg-[#0E7C5B] hover:bg-[#0B6549] disabled:opacity-60 text-white text-xs font-semibold whitespace-nowrap"
+              onClick={onOpenCloudTab}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-medium whitespace-nowrap"
             >
-              {cloudBusy ? 'Conectando...' : 'Conectar Google'}
+              Abrir pestaña
             </button>
-          ) : (
-            <>
+            {stores.length > 0 && (
               <button
                 type="button"
-                disabled={cloudBusy || !inspectedStore}
-                onClick={onCloudPush}
-                className="px-3 py-1.5 rounded-lg bg-[#0E7C5B] hover:bg-[#0B6549] disabled:opacity-60 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                onClick={onClearLocalStores}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap"
               >
-                <Upload className="w-3.5 h-3.5" />
-                {cloudBusy ? 'Sincronizando...' : 'Subir datos'}
+                <Trash2 className="w-3.5 h-3.5 text-slate-500" />
+                Limpiar local
               </button>
-              <button
-                type="button"
-                disabled={cloudBusy}
-                onClick={onCloudPull}
-                className="px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-60 text-slate-700 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap"
-              >
-                <Download className="w-3.5 h-3.5" />
-                Recuperar
-              </button>
+            )}
+            {!cloudEmail ? (
               <button
                 type="button"
                 disabled={cloudBusy}
-                onClick={onCloudSignOut}
-                className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-500 hover:text-slate-800"
-                title="Cerrar sesión en la nube"
+                onClick={onCloudSignIn}
+                className="px-3 py-1.5 rounded-lg bg-[#0E7C5B] hover:bg-[#0B6549] disabled:opacity-60 text-white text-xs font-semibold whitespace-nowrap"
               >
-                <LogOut className="w-3.5 h-3.5" />
+                {cloudBusy ? 'Conectando...' : 'Conectar nube'}
               </button>
-            </>
-          )}
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={cloudBusy || !inspectedStore}
+                  onClick={onCloudPush}
+                  className="px-3 py-1.5 rounded-lg bg-[#0E7C5B] hover:bg-[#0B6549] disabled:opacity-60 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  {cloudBusy ? 'Sincronizando...' : 'Subir datos'}
+                </button>
+                <button
+                  type="button"
+                  disabled={cloudBusy}
+                  onClick={onCloudPull}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-60 text-slate-700 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Recuperar
+                </button>
+                <button
+                  type="button"
+                  disabled={cloudBusy}
+                  onClick={onCloudSignOut}
+                  className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-500 hover:text-slate-800"
+                  title="Cerrar sesión en la nube"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                </button>
+              </>
+            )}
+          </div>
         </div>
+
+        {cloudFeedback && (
+          <div
+            className={`rounded-lg px-3 py-2 text-[11px] ${
+              cloudFeedback.type === 'ok'
+                ? 'bg-[#ECF7F3] text-[#0B6549]'
+                : 'bg-red-50 text-[#B91C1C]'
+            }`}
+          >
+            {cloudFeedback.text}
+          </div>
+        )}
+
+        {cloudEmail && (
+          <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] text-slate-500">
+              Si tu correo quedó bloqueado por un inicio previo sin contraseña, borra tus tiendas y libera el correo Auth antes de registrarte de nuevo en el APK.
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {!confirmWipe ? (
+                <button
+                  type="button"
+                  disabled={cloudBusy}
+                  onClick={() => {
+                    setConfirmReleaseAuth(false);
+                    setConfirmWipe(true);
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg border border-red-200 text-[#B91C1C] hover:bg-red-50 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Vaciar Firebase
+                </button>
+              ) : (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={cloudBusy}
+                    onClick={() => {
+                      setConfirmWipe(false);
+                      onCloudWipe();
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-[#B91C1C] hover:bg-red-800 text-white text-xs font-semibold whitespace-nowrap"
+                  >
+                    ¿Seguro? Sí, vaciar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmWipe(false)}
+                    className="px-2 py-1.5 rounded-lg bg-slate-100 text-slate-700 text-xs"
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              )}
+
+              {!confirmReleaseAuth ? (
+                <button
+                  type="button"
+                  disabled={cloudBusy}
+                  onClick={() => {
+                    setConfirmWipe(false);
+                    setConfirmReleaseAuth(true);
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg border border-amber-200 text-amber-800 hover:bg-amber-50 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <UserX className="w-3.5 h-3.5" />
+                  Liberar correo Auth
+                </button>
+              ) : (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={cloudBusy}
+                    onClick={() => {
+                      setConfirmReleaseAuth(false);
+                      onCloudReleaseAuth();
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold whitespace-nowrap"
+                  >
+                    Confirmar liberar correo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmReleaseAuth(false)}
+                    className="px-2 py-1.5 rounded-lg bg-slate-100 text-slate-700 text-xs"
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* License Live Toggle Bar */}

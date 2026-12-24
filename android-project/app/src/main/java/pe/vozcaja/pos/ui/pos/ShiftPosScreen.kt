@@ -261,7 +261,7 @@ fun ShiftPosScreen(
             Column(modifier = Modifier.weight(1f)) {
                 Text(activeStore.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Text(
-                    text = "${rubric.labelStaff}: ${shift?.employeeName ?: "Dueño"} · ${activeStore.code} · ${savedSales.size} ventas",
+                    text = "${rubric.labelStaff}: ${shift?.employeeName ?: "Dueño"} · ${savedSales.size} ventas",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

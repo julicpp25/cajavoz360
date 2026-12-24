@@ -8,7 +8,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -37,6 +39,8 @@ fun AdminDashboardScreen(
 ) {
     val scope = rememberCoroutineScope()
     var filterPlan by remember { mutableStateOf<String?>(null) }
+    var confirmWipeAll by remember { mutableStateOf(false) }
+    var adminFeedback by remember { mutableStateOf<String?>(null) }
     val stores by repository.observeAllStores(filterPlan).collectAsState(initial = emptyList())
 
     Column(
@@ -57,6 +61,16 @@ fun AdminDashboardScreen(
             OutlinedButton(onClick = { filterPlan = null }) { Text("Todas") }
             OutlinedButton(onClick = { filterPlan = LicensePlan.FREE_TRIAL }) { Text("free_trial") }
             OutlinedButton(onClick = { filterPlan = LicensePlan.FREE }) { Text("free") }
+            if (stores.isNotEmpty()) {
+                OutlinedButton(
+                    onClick = { confirmWipeAll = true },
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) { Text("Vaciar") }
+            }
+        }
+
+        adminFeedback?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
         }
 
         if (stores.isEmpty()) {
@@ -101,5 +115,29 @@ fun AdminDashboardScreen(
                 }
             }
         }
+    }
+
+    if (confirmWipeAll) {
+        AlertDialog(
+            onDismissRequest = { confirmWipeAll = false },
+            title = { Text("Borrar todos los negocios") },
+            text = { Text("Se eliminarán todas las tiendas, códigos y datos registrados en Firebase.") },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    onClick = {
+                        confirmWipeAll = false
+                        scope.launch {
+                            repository.deleteAllStoresAndCodes()
+                                .onSuccess { count -> adminFeedback = "Se borraron $count negocios." }
+                                .onFailure { err -> adminFeedback = err.message ?: "Error al borrar." }
+                        }
+                    }
+                ) { Text("Sí, vaciar todo") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmWipeAll = false }) { Text("Cancelar") }
+            }
+        )
     }
 }

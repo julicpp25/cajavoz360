@@ -117,7 +117,7 @@ export type ActiveSession =
       shiftId: string;
     };
 
-export type AppTab = 'simulator' | 'code' | 'schema' | 'admin';
+export type AppTab = 'simulator' | 'cloud' | 'code' | 'schema' | 'admin';
 
 export type AndroidFileCategory = 'gradle' | 'security' | 'data' | 'ui';
 

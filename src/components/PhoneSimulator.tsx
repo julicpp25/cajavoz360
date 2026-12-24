@@ -7,8 +7,11 @@ import {
   Check,
   ChevronRight,
   Clock,
+  Copy,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
   FileText,
   LogOut,
@@ -111,7 +114,7 @@ interface PhoneSimulatorProps {
     photoUrl?: string;
   }) => void;
   onDeleteCatalogItem: (itemId: string) => void;
-  onAdjustStock: (itemId: string, delta: number) => void;
+  onSetStock: (itemId: string, nextStock: number) => void;
   onUpdateStore: (
     storeId: string,
     patch: Partial<
@@ -187,7 +190,7 @@ export function PhoneSimulator({
   onVerifyOwnerPin,
   onAssignBarcode,
   onDeleteCatalogItem,
-  onAdjustStock,
+  onSetStock,
   onUpdateStore,
   onAddEmployee,
   onToggleEmployeeActive,
@@ -229,9 +232,9 @@ export function PhoneSimulator({
   }, [lastOwnerEmail, selectedEmail]);
 
   // Employee auth form state
-  const [empCode, setEmpCode] = useState('BDC-482K');
-  const [empName, setEmpName] = useState('Lucía');
-  const [empPin, setEmpPin] = useState('2468');
+  const [empCode, setEmpCode] = useState('');
+  const [empName, setEmpName] = useState('');
+  const [empPin, setEmpPin] = useState('');
   const [empError, setEmpError] = useState<string | null>(null);
   const [empBusy, setEmpBusy] = useState(false);
 
@@ -282,8 +285,16 @@ export function PhoneSimulator({
   const [newEmpPin, setNewEmpPin] = useState('');
   const [newEmpError, setNewEmpError] = useState<string | null>(null);
   const [restoreFeedback, setRestoreFeedback] = useState<string | null>(null);
+  const [showStoreCode, setShowStoreCode] = useState(false);
+  const [codeCopied, setCodeCopied] = useState(false);
+  const [stockEdits, setStockEdits] = useState<Record<string, string>>({});
   const [adminPlanFilter, setAdminPlanFilter] = useState<'all' | 'free_trial' | 'free'>('all');
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setShowStoreCode(false);
+    setCodeCopied(false);
+  }, [activeStore?.id]);
 
   const isSuperAdmin =
     isOwner &&
@@ -1189,35 +1200,37 @@ export function PhoneSimulator({
                     </p>
                   )}
 
-                  <div className="pt-2 border-t border-slate-100">
-                    <div className="text-[11px] text-slate-500 mb-1.5">
-                      Accesos de prueba (PIN 2468):
+                  {activeEmployees.length > 0 && (
+                    <div className="pt-2 border-t border-slate-100">
+                      <div className="text-[11px] text-slate-500 mb-1.5">
+                        Accesos rápidos:
+                      </div>
+                      <div className="space-y-1">
+                        {activeEmployees.slice(0, 3).map((emp) => {
+                          const st = stores.find((s) => s.id === emp.storeId);
+                          if (!st) return null;
+                          return (
+                            <button
+                              key={emp.id}
+                              type="button"
+                              onClick={() => {
+                                setEmpCode(st.code);
+                                setEmpName(emp.name);
+                                setEmpPin('');
+                                setEmpError(null);
+                              }}
+                              className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-50 text-[11px] text-slate-700 flex items-center justify-between"
+                            >
+                              <span>
+                                <span className="font-mono font-medium">{st.code}</span> · {emp.name}
+                              </span>
+                              <span className="text-[#0E7C5B] font-medium">Usar</span>
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
-                    <div className="space-y-1">
-                      {activeEmployees.slice(0, 3).map((emp) => {
-                        const st = stores.find((s) => s.id === emp.storeId);
-                        if (!st) return null;
-                        return (
-                          <button
-                            key={emp.id}
-                            type="button"
-                            onClick={() => {
-                              setEmpCode(st.code);
-                              setEmpName(emp.name);
-                              setEmpPin('2468');
-                              setEmpError(null);
-                            }}
-                            className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-50 text-[11px] text-slate-700 flex items-center justify-between"
-                          >
-                            <span>
-                              <span className="font-mono font-medium">{st.code}</span> · {emp.name}
-                            </span>
-                            <span className="text-[#0E7C5B] font-medium">Usar</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
+                  )}
 
                   <div className="mt-auto pt-3">
                     <button
@@ -1282,9 +1295,9 @@ export function PhoneSimulator({
                       {activeStore.name}
                     </div>
                     <div className="text-[11px] text-slate-500 flex items-center gap-1.5 truncate">
-                      <span className="font-mono">{activeStore.code}</span>
-                      <span aria-hidden="true">·</span>
                       <span>{rubric.labelStaff}: {session?.displayName ?? 'Dueño'}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="tabular-nums">{shiftSales.length} ventas</span>
                     </div>
                   </div>
                   <button
@@ -2061,20 +2074,45 @@ export function PhoneSimulator({
                             )}
 
                             {isOwner && (
-                              <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-slate-100">
-                                <div className="flex gap-1">
-                                  {item.trackStock &&
-                                    [-1, 1, 5, 12].map((delta) => (
-                                      <button
-                                        key={delta}
-                                        type="button"
-                                        onClick={() => onAdjustStock(item.id, delta)}
-                                        className="px-2 py-1 text-[10.5px] font-medium rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 tabular-nums"
-                                      >
-                                        {delta > 0 ? `+${delta}` : delta}
-                                      </button>
-                                    ))}
-                                </div>
+                              <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100">
+                                {item.trackStock ? (
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="text-[10.5px] text-slate-500">Stock:</span>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={999999}
+                                      value={stockEdits[item.id] ?? String(qty)}
+                                      onChange={(e) => {
+                                        const raw = e.target.value;
+                                        if (raw.length <= 6 && /^\d*$/.test(raw)) {
+                                          setStockEdits((prev) => ({ ...prev, [item.id]: raw }));
+                                        }
+                                      }}
+                                      aria-label={`Stock de ${item.name}`}
+                                      className="w-16 px-2 py-1 text-[11px] font-mono rounded-md border border-slate-200 tabular-nums"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const raw = stockEdits[item.id] ?? String(qty);
+                                        const parsed = parseInt(raw, 10);
+                                        if (!Number.isFinite(parsed) || parsed < 0) return;
+                                        onSetStock(item.id, parsed);
+                                        setStockEdits((prev) => {
+                                          const next = { ...prev };
+                                          delete next[item.id];
+                                          return next;
+                                        });
+                                      }}
+                                      className="px-2 py-1 text-[10.5px] font-semibold rounded-md bg-slate-900 hover:bg-slate-800 text-white"
+                                    >
+                                      Aplicar
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <span className="text-[10.5px] text-slate-400">Manual al editar</span>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() =>
@@ -2089,7 +2127,7 @@ export function PhoneSimulator({
                                       photoUrl: item.photoUrl,
                                     })
                                   }
-                                  className="text-[11px] font-medium hover:underline"
+                                  className="text-[11px] font-medium hover:underline shrink-0"
                                   style={{ color: accent }}
                                 >
                                   Editar
@@ -2563,15 +2601,57 @@ export function PhoneSimulator({
                     {activeStore.name}
                   </div>
                   <div className="text-[11px] text-slate-500">
-                    Código:{' '}
-                    <span className="font-mono font-semibold text-slate-800">
-                      {activeStore.code}
-                    </span>{' '}
-                    · {activeStore.subCategory ?? activeStore.category}
+                    {activeStore.subCategory ?? activeStore.category}
                   </div>
                 </div>
 
                 <div className="flex-1 overflow-y-auto slim-scroll p-4 space-y-3">
+                  {/* Collaborator Linking Code Card (hidden by default, toggle & 1-click copy) */}
+                  <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-2">
+                    <div className="text-[11px] font-semibold text-slate-700">
+                      Código para vincular colaborador
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-base font-mono font-bold tracking-wider text-slate-900">
+                        {showStoreCode ? activeStore.code : '•••-••••'}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setShowStoreCode((v) => !v)}
+                          aria-label={showStoreCode ? 'Ocultar código' : 'Mostrar código'}
+                          className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50"
+                        >
+                          {showStoreCode ? (
+                            <EyeOff className="w-3.5 h-3.5" />
+                          ) : (
+                            <Eye className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(activeStore.code);
+                            setCodeCopied(true);
+                            setTimeout(() => setCodeCopied(false), 2000);
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-800 hover:bg-slate-50 text-[11px] font-semibold flex items-center gap-1"
+                        >
+                          {codeCopied ? (
+                            <>
+                              <Check className="w-3 h-3 text-[#0E7C5B]" />
+                              Copiado
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3" />
+                              Copiar
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
                   {/* Dynamic Rubric & Color Theme Customizer */}
                   <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-2.5">
                     <div className="text-xs font-semibold text-slate-900">

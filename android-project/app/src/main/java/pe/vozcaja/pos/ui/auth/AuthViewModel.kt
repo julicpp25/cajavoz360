@@ -1,6 +1,5 @@
 package pe.vozcaja.pos.ui.auth
 
-import android.app.Activity
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
@@ -51,64 +50,7 @@ class AuthViewModel(
         }
     }
 
-    fun onGoogleAccountPicked(idToken: String, email: String) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(loading = true, errorMessage = null, infoMessage = null) }
-            repository.signInWithGoogleIdToken(idToken)
-                .onSuccess {
-                    _uiState.update {
-                        it.copy(
-                            loading = false,
-                            selectedGoogleEmail = email,
-                            infoMessage = "Cuenta Google vinculada: $email"
-                        )
-                    }
-                    refreshTrialConfig()
-                }
-                .onFailure { err ->
-                    _uiState.update { it.copy(loading = false, errorMessage = err.message) }
-                }
-        }
-    }
-
-    fun signInWithGoogleCloud(activity: Activity, onExistingStore: (Store) -> Unit) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(loading = true, errorMessage = null, infoMessage = null) }
-            repository.signInWithGoogleBrowser(activity)
-                .onSuccess { (email, existingStore) ->
-                    if (existingStore != null) {
-                        val superAdmin = repository.isCurrentUserSuperAdmin(existingStore.ownerEmail) ||
-                            AppRoles.isSuperAdminEmail(existingStore.ownerEmail)
-                        _uiState.update {
-                            it.copy(
-                                loading = false,
-                                selectedGoogleEmail = email,
-                                activeStore = existingStore,
-                                activeShift = null,
-                                isOwnerSession = true,
-                                isSuperAdmin = superAdmin
-                            )
-                        }
-                        watchLicense(existingStore.id)
-                        onExistingStore(existingStore)
-                    } else {
-                        _uiState.update {
-                            it.copy(
-                                loading = false,
-                                selectedGoogleEmail = email,
-                                infoMessage = "Google conectado ($email). Completa los datos y pulsa Crear negocio."
-                            )
-                        }
-                        refreshTrialConfig()
-                    }
-                }
-                .onFailure { err ->
-                    _uiState.update { it.copy(loading = false, errorMessage = err.message) }
-                }
-        }
-    }
-
-    fun onGooglePickerError(message: String) {
+    fun onAccountPickerMessage(message: String) {
         _uiState.update { it.copy(errorMessage = null, infoMessage = message) }
     }
 
@@ -230,6 +172,7 @@ class AuthViewModel(
 
     fun clearSession() {
         storeObserverJob?.cancel()
+        repository.signOut()
         _uiState.update {
             it.copy(
                 activeStore = null,
