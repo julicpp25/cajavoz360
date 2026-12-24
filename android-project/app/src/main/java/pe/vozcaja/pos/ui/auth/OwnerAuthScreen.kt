@@ -2,6 +2,8 @@ package pe.vozcaja.pos.ui.auth
 
 import android.accounts.AccountManager
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -47,12 +49,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import pe.vozcaja.pos.core.rubric.RubricCatalog
 import pe.vozcaja.pos.data.model.Store
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -61,6 +70,8 @@ fun OwnerAuthScreen(
     onBack: () -> Unit,
     onSuccess: (Store) -> Unit
 ) {
+    val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
     val state by viewModel.uiState.collectAsState()
 
     var mode by remember { mutableIntStateOf(0) } // 0 = Registrar, 1 = Ya tengo cuenta
@@ -126,27 +137,39 @@ fun OwnerAuthScreen(
             modifier = Modifier.fillMaxWidth()
         )
 
-        OutlinedButton(
-            onClick = {
-                val intent = AccountManager.newChooseAccountIntent(
-                    null,
-                    null,
-                    arrayOf("com.google"),
-                    null,
-                    null,
-                    null,
-                    null
-                )
-                runCatching { accountChooserLauncher.launch(intent) }
-                    .onFailure {
-                        viewModel.onGooglePickerError("No se pudo abrir el selector del celular. Escribe tu correo arriba.")
-                    }
-            },
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Icon(Icons.Default.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.size(8.dp))
-            Text("Elegir correo del celular")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            if (!viewModel.isPlaceholderFirebase() && activity != null) {
+                OutlinedButton(
+                    enabled = !state.loading,
+                    onClick = { viewModel.signInWithGoogleCloud(activity, onSuccess) },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.size(6.dp))
+                    Text("Entrar con Google")
+                }
+            }
+            OutlinedButton(
+                enabled = !state.loading,
+                onClick = {
+                    val intent = AccountManager.newChooseAccountIntent(
+                        null,
+                        null,
+                        arrayOf("com.google"),
+                        null,
+                        null,
+                        null,
+                        null
+                    )
+                    runCatching { accountChooserLauncher.launch(intent) }
+                        .onFailure {
+                            viewModel.onGooglePickerError("No se pudo abrir el selector del celular. Escribe tu correo arriba.")
+                        }
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Elegir correo")
+            }
         }
 
         if (mode == 0) {

@@ -998,9 +998,14 @@ class GoogleAccountPicker(private val context: Context) {
     summary: 'Repositorio principal: transacción atómica trialCap=100, código único de tienda, turnos, ventas, Fase 2 y Panel Admin.',
     content: `package pe.vozcaja.pos.data.repository
 
+import android.app.Activity
 import com.google.firebase.Timestamp
+import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
+import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.OAuthProvider
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
@@ -1050,6 +1055,30 @@ class FirestoreRepository(
         result.user?.uid ?: error("No se pudo autenticar la cuenta de Google.")
     }
 
+    /**
+     * Inicia sesión con Google usando el flujo web seguro de Firebase Auth (no requiere SHA-1).
+     * Devuelve el correo autenticado y, si ya existe una tienda en Firestore, la carga de inmediato.
+     */
+    suspend fun signInWithGoogleBrowser(activity: Activity): Result<Pair<String, Store?>> = runCatching {
+        val pending = auth.pendingAuthResult
+        val authResult = if (pending != null) {
+            pending.await()
+        } else {
+            val provider = OAuthProvider.newBuilder("google.com")
+                .addCustomParameter("prompt", "select_account")
+                .build()
+            auth.startActivityForSignInWithProvider(activity, provider).await()
+        }
+        val user = authResult.user ?: error("No se pudo iniciar sesión con Google.")
+        val email = user.email?.trim().orEmpty()
+        if (email.isNotBlank()) LocalDemoMemory.saveLastOwnerEmail(email)
+        val existingSnap = storesRef.whereEqualTo("ownerUid", user.uid).limit(1).get().await()
+        val existingStore = existingSnap.documents.firstOrNull()?.let { doc ->
+            doc.toObject(Store::class.java)?.copy(id = doc.id)
+        }
+        Pair(email, existingStore)
+    }
+
     suspend fun isCurrentUserSuperAdmin(emailHint: String? = null): Boolean {
         val currentEmail = emailHint ?: auth.currentUser?.email
         if (AppRoles.isSuperAdminEmail(currentEmail)) return true
@@ -1095,13 +1124,39 @@ class FirestoreRepository(
             )
         }
 
+        val authPass = PinHasher.deriveAuthPassword(email, plainPin)
         val currentUser = auth.currentUser
-        val uid = if (currentUser != null && currentUser.email.equals(email, ignoreCase = true)) {
-            currentUser.uid
+        val authedUser = if (currentUser != null && currentUser.email.equals(email, ignoreCase = true)) {
+            currentUser
         } else {
-            val authPass = PinHasher.deriveAuthPassword(email, plainPin)
-            val created = auth.createUserWithEmailAndPassword(email, authPass).await()
-            created.user?.uid ?: error("No se pudo crear la cuenta.")
+            try {
+                val created = auth.createUserWithEmailAndPassword(email, authPass).await()
+                created.user ?: error("No se pudo crear la cuenta.")
+            } catch (_: FirebaseAuthUserCollisionException) {
+                // El correo ya existe en Firebase Auth (por ejemplo desde Google Web o intento previo)
+                val signedIn = try {
+                    auth.signInWithEmailAndPassword(email, authPass).await()
+                } catch (_: Exception) {
+                    throw IllegalStateException(
+                        "Este correo ya está registrado con Google o con otro PIN. Pulsa 'Entrar con Google' arriba o entra en 'Ya tengo cuenta' con tu PIN original."
+                    )
+                }
+                signedIn.user ?: error("No se pudo acceder con ese correo.")
+            }
+        }
+        val uid = authedUser.uid
+        val verifiedEmail = authedUser.email ?: email
+
+        // Si ya tenía una tienda creada bajo este UID, la devolvemos en lugar de duplicarla
+        val existingSnap = storesRef.whereEqualTo("ownerUid", uid).limit(1).get().await()
+        existingSnap.documents.firstOrNull()?.let { doc ->
+            val existingStore = doc.toObject(Store::class.java)?.copy(id = doc.id)
+            if (existingStore != null) return@runCatching existingStore
+        }
+
+        // Si entró con Google, vinculamos también Correo + PIN para futuros accesos
+        runCatching {
+            authedUser.linkWithCredential(EmailAuthProvider.getCredential(verifiedEmail, authPass)).await()
         }
 
         val pinHash = PinHasher.hashPin(plainPin)
@@ -1130,7 +1185,7 @@ class FirestoreRepository(
                 "rubricId" to rubricId,
                 "accentColor" to accentColor,
                 "ownerUid" to uid,
-                "ownerEmail" to email,
+                "ownerEmail" to verifiedEmail,
                 "whatsapp" to whatsapp.trim(),
                 "pinHash" to pinHash,
                 "licenseStatus" to LicenseStatus.ACTIVE,
@@ -1159,7 +1214,7 @@ class FirestoreRepository(
             rubricId = rubricId,
             accentColor = accentColor,
             ownerUid = uid,
-            ownerEmail = email,
+            ownerEmail = verifiedEmail,
             whatsapp = whatsapp.trim(),
             pinHash = pinHash,
             licenseStatus = LicenseStatus.ACTIVE,
@@ -1175,27 +1230,45 @@ class FirestoreRepository(
         require(email.contains("@")) { "Ingresa un correo válido." }
         require(PinHasher.isValidPinFormat(plainPin)) { "El PIN debe tener entre 4 y 6 dígitos." }
 
+        LocalDemoMemory.saveLastOwnerEmail(email)
+
         if (isUsingPlaceholderFirebase()) {
             return@runCatching LocalDemoMemory.loginOwner(email, plainPin)
         }
 
+        val authPass = PinHasher.deriveAuthPassword(email, plainPin)
         val currentUser = auth.currentUser
-        val uid = if (currentUser != null && currentUser.email.equals(email, ignoreCase = true)) {
-            currentUser.uid
+        val authedUser = if (currentUser != null && currentUser.email.equals(email, ignoreCase = true)) {
+            currentUser
         } else {
-            val authPass = PinHasher.deriveAuthPassword(email, plainPin)
-            val signIn = auth.signInWithEmailAndPassword(email, authPass).await()
-            signIn.user?.uid ?: error("No se pudo iniciar sesión.")
+            try {
+                val signIn = auth.signInWithEmailAndPassword(email, authPass).await()
+                signIn.user ?: error("No se pudo iniciar sesión.")
+            } catch (_: FirebaseAuthInvalidCredentialsException) {
+                throw IllegalStateException(
+                    "PIN incorrecto o cuenta vinculada con Google. Pulsa 'Entrar con Google' arriba o verifica tu PIN."
+                )
+            } catch (_: Exception) {
+                throw IllegalStateException(
+                    "No se pudo verificar correo y PIN. Si te registraste con Google, pulsa 'Entrar con Google' arriba."
+                )
+            }
         }
 
-        val query = storesRef.whereEqualTo("ownerUid", uid).limit(1).get().await()
+        val query = storesRef.whereEqualTo("ownerUid", authedUser.uid).limit(1).get().await()
         val doc = query.documents.firstOrNull()
-            ?: error("No hay una tienda registrada con \$email.")
+            ?: error("Tu correo está conectado pero aún no tiene tienda en la nube. Cambia a la pestaña 'Registrar negocio' para crearla.")
         val store = doc.toObject(Store::class.java)?.copy(id = doc.id)
             ?: error("Error al leer los datos de la tienda.")
 
         if (!PinHasher.verifyPin(plainPin, store.pinHash)) {
             throw SecurityException("PIN de negocio incorrecto.")
+        }
+
+        runCatching {
+            authedUser.linkWithCredential(
+                EmailAuthProvider.getCredential(authedUser.email ?: email, authPass)
+            ).await()
         }
         store
     }
