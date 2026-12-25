@@ -10,6 +10,7 @@
 - Expenses restrict `"Personal"` payroll/admin records exclusively to the Store Owner and SuperAdmin; active staff can only create/read their own non-`"Personal"` shift expenses.
 - Collaborators authenticate via Firebase Auth (`staff/{staffUid}` linked to `employees/{empId}`) resolved by SHA-256 hashed `staffLookup/{lookupId}`; `staffLookup` never exposes PII or `allow list`.
 - Deleting a collaborator removes `employees/{empId}`, `staff/{staffUid}`, and `staffLookup/{lookupId}` only; `sales`, `expenses`, and `shifts` remain preserved for auditing.
+- Editing or deleting `sales` (ingresos) as an error contingency is strictly restricted to the Store Owner (`isStoreOwner(storeId)`) and SuperAdmin; collaborators cannot modify or delete sales, and audit fields (`createdAt`, `employeeId`, `employeeName`, `shiftId`, `rawVoiceText`) remain immutable on update.
 - Store creation checks `config/trial` atomically if it exists, preventing deadlock on a brand-new empty Firestore database.
 - Product thumbnails (`photoBase64` / `photoUrl`) are bounded to `<= 120000` characters (~90 KB) to prevent oversized document attacks.
 - All `allow list` queries enforce `resource.data.ownerUid == request.auth.uid` (or parent store ownership / active staff membership).

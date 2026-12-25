@@ -705,6 +705,46 @@ class FirestoreRepository(
                     storesRef.document(storeId).collection("catalog").document(docId)
                         .set(data, SetOptions.merge()).await()
                 }
+                "SALE_UPDATE" -> {
+                    val saleId = payload.getString("saleId")
+                    val shiftId = payload.optString("shiftId").ifBlank { "owner_shift" }
+                    val cleanItem = payload.getString("itemName").take(120)
+                    val nextAmount = payload.getDouble("amount")
+                    val delta = payload.optDouble("delta", 0.0)
+                    val cleanNote = payload.optString("note").ifBlank { null }?.take(160)
+                    storesRef.document(storeId).collection("sales").document(saleId)
+                        .update(
+                            mapOf(
+                                "itemName" to cleanItem,
+                                "amount" to nextAmount,
+                                "note" to cleanNote
+                            )
+                        ).await()
+                    if (shiftId != "owner_shift" && delta != 0.0) {
+                        runCatching {
+                            storesRef.document(storeId).collection("shifts").document(shiftId)
+                                .update("totalSales", FieldValue.increment(delta)).await()
+                        }
+                    }
+                    LocalDemoMemory.markSaleSynced(storeId, saleId)
+                }
+                "SALE_DELETE" -> {
+                    val saleId = payload.getString("saleId")
+                    val shiftId = payload.optString("shiftId").ifBlank { "owner_shift" }
+                    val amount = payload.optDouble("amount", 0.0)
+                    storesRef.document(storeId).collection("sales").document(saleId).delete().await()
+                    if (shiftId != "owner_shift" && amount > 0.0) {
+                        runCatching {
+                            storesRef.document(storeId).collection("shifts").document(shiftId)
+                                .update(
+                                    mapOf(
+                                        "totalSales" to FieldValue.increment(-amount),
+                                        "saleCount" to FieldValue.increment(-1)
+                                    )
+                                ).await()
+                        }
+                    }
+                }
             }
             LocalDemoMemory.removePendingOp(op.id)
             flushed++
@@ -920,6 +960,140 @@ class FirestoreRepository(
                 val msg = err.message.orEmpty()
                 if (msg.contains("PERMISSION_DENIED", ignoreCase = true)) {
                     throw SecurityException("No tienes permisos en Firestore para guardar egresos o el negocio está bloqueado.")
+                }
+                throw err
+            }
+        }
+    }
+
+    suspend fun updateSale(
+        storeId: String,
+        sale: Sale,
+        itemName: String,
+        amount: Double,
+        note: String?,
+        isOwner: Boolean
+    ): Result<Unit> = runCatching {
+        if (!isOwner) {
+            throw SecurityException("Solo el dueño puede editar ingresos.")
+        }
+        val cleanItem = itemName.trim().take(120)
+        val cleanNote = note?.trim()?.ifBlank { null }?.take(160)
+        require(cleanItem.isNotBlank()) { "Ingresa el concepto o producto del ingreso." }
+        require(amount > 0.0 && amount < 100000.0) { "El monto debe ser mayor a 0 y menor a S/ 100,000." }
+
+        val delta = LocalDemoMemory.updateSale(
+            storeId = storeId,
+            saleId = sale.id,
+            itemName = cleanItem,
+            amount = amount,
+            note = cleanNote,
+            pendingSync = !isUsingPlaceholderFirebase() && (!isDeviceOnline() || auth.currentUser == null || sale.pendingSync)
+        )
+
+        if (isUsingPlaceholderFirebase() || sale.pendingSync) {
+            return@runCatching
+        }
+
+        val queueUpdate = {
+            LocalDemoMemory.enqueuePendingOp(
+                type = "SALE_UPDATE",
+                storeId = storeId,
+                payload = org.json.JSONObject().apply {
+                    put("saleId", sale.id)
+                    put("shiftId", sale.shiftId.ifBlank { "owner_shift" })
+                    put("itemName", cleanItem)
+                    put("amount", amount)
+                    put("delta", delta)
+                    put("note", cleanNote.orEmpty())
+                }
+            )
+        }
+
+        if (!isDeviceOnline() || auth.currentUser == null) {
+            queueUpdate()
+            return@runCatching
+        }
+
+        try {
+            storesRef.document(storeId).collection("sales").document(sale.id)
+                .update(
+                    mapOf(
+                        "itemName" to cleanItem,
+                        "amount" to amount,
+                        "note" to cleanNote
+                    )
+                ).await()
+            if (sale.shiftId.isNotBlank() && sale.shiftId != "owner_shift" && delta != 0.0) {
+                runCatching {
+                    storesRef.document(storeId).collection("shifts").document(sale.shiftId)
+                        .update("totalSales", FieldValue.increment(delta)).await()
+                }
+            }
+        } catch (err: Exception) {
+            if (isNetworkError(err)) {
+                queueUpdate()
+            } else {
+                val msg = err.message.orEmpty()
+                if (msg.contains("PERMISSION_DENIED", ignoreCase = true)) {
+                    throw SecurityException("Solo el dueño puede editar ingresos en Firestore.")
+                }
+                throw err
+            }
+        }
+    }
+
+    suspend fun deleteSale(
+        storeId: String,
+        sale: Sale,
+        isOwner: Boolean
+    ): Result<Unit> = runCatching {
+        if (!isOwner) {
+            throw SecurityException("Solo el dueño puede eliminar ingresos.")
+        }
+        val wasPendingOnly = sale.pendingSync
+        LocalDemoMemory.deleteSale(storeId, sale.id)
+        if (isUsingPlaceholderFirebase() || wasPendingOnly) {
+            return@runCatching
+        }
+
+        val queueDelete = {
+            LocalDemoMemory.enqueuePendingOp(
+                type = "SALE_DELETE",
+                storeId = storeId,
+                payload = org.json.JSONObject().apply {
+                    put("saleId", sale.id)
+                    put("shiftId", sale.shiftId.ifBlank { "owner_shift" })
+                    put("amount", sale.amount)
+                }
+            )
+        }
+
+        if (!isDeviceOnline() || auth.currentUser == null) {
+            queueDelete()
+            return@runCatching
+        }
+
+        try {
+            storesRef.document(storeId).collection("sales").document(sale.id).delete().await()
+            if (sale.shiftId.isNotBlank() && sale.shiftId != "owner_shift") {
+                runCatching {
+                    storesRef.document(storeId).collection("shifts").document(sale.shiftId)
+                        .update(
+                            mapOf(
+                                "totalSales" to FieldValue.increment(-sale.amount),
+                                "saleCount" to FieldValue.increment(-1)
+                            )
+                        ).await()
+                }
+            }
+        } catch (err: Exception) {
+            if (isNetworkError(err)) {
+                queueDelete()
+            } else {
+                val msg = err.message.orEmpty()
+                if (msg.contains("PERMISSION_DENIED", ignoreCase = true)) {
+                    throw SecurityException("Solo el dueño puede eliminar ingresos en Firestore.")
                 }
                 throw err
             }
@@ -1792,6 +1966,15 @@ object LocalDemoMemory {
         persistPendingOps()
     }
 
+    fun removePendingOpsForField(storeId: String, field: String, value: String) {
+        pendingOps.removeAll { op ->
+            if (op.storeId != storeId) false
+            else runCatching { org.json.JSONObject(op.payloadJson).optString(field) == value }.getOrDefault(false)
+        }
+        refreshPendingCounts()
+        persistPendingOps()
+    }
+
     private fun refreshPendingCounts() {
         pendingCountByStore.value = pendingOps.groupingBy { it.storeId }.eachCount()
     }
@@ -2004,6 +2187,80 @@ object LocalDemoMemory {
 
         persistToPrefs()
         return exp
+    }
+
+    fun updateSale(
+        storeId: String,
+        saleId: String,
+        itemName: String,
+        amount: Double,
+        note: String?,
+        pendingSync: Boolean = false
+    ): Double {
+        val sFlow = salesByStore.getOrPut(storeId) { MutableStateFlow(emptyList()) }
+        val existing = sFlow.value.firstOrNull { it.id == saleId } ?: return 0.0
+        val delta = amount - existing.amount
+        sFlow.value = sFlow.value.map {
+            if (it.id == saleId) {
+                it.copy(
+                    itemName = itemName,
+                    amount = amount,
+                    note = note,
+                    pendingSync = it.pendingSync || pendingSync
+                )
+            } else {
+                it
+            }
+        }
+
+        if (existing.shiftId != "owner_shift" && delta != 0.0) {
+            val shFlow = shiftsByStore.getOrPut(storeId) { MutableStateFlow(emptyList()) }
+            shFlow.value = shFlow.value.map {
+                if (it.id == existing.shiftId) {
+                    it.copy(totalSales = (it.totalSales + delta).coerceAtLeast(0.0))
+                } else {
+                    it
+                }
+            }
+        }
+
+        // Si había una operación SALE pendiente offline con ese saleId, actualizar sus datos en cola
+        for (idx in pendingOps.indices) {
+            val op = pendingOps[idx]
+            if (op.storeId == storeId && op.type == "SALE") {
+                val obj = runCatching { org.json.JSONObject(op.payloadJson) }.getOrNull()
+                if (obj?.optString("saleId") == saleId) {
+                    obj.put("itemName", itemName)
+                    obj.put("amount", amount)
+                    obj.put("note", note.orEmpty())
+                    pendingOps[idx] = op.copy(payloadJson = obj.toString())
+                }
+            }
+        }
+        persistPendingOps()
+        persistToPrefs()
+        return delta
+    }
+
+    fun deleteSale(storeId: String, saleId: String) {
+        val sFlow = salesByStore.getOrPut(storeId) { MutableStateFlow(emptyList()) }
+        val target = sFlow.value.firstOrNull { it.id == saleId }
+        sFlow.value = sFlow.value.filterNot { it.id == saleId }
+        if (target != null && target.shiftId != "owner_shift") {
+            val shFlow = shiftsByStore.getOrPut(storeId) { MutableStateFlow(emptyList()) }
+            shFlow.value = shFlow.value.map {
+                if (it.id == target.shiftId) {
+                    it.copy(
+                        totalSales = (it.totalSales - target.amount).coerceAtLeast(0.0),
+                        saleCount = (it.saleCount - 1).coerceAtLeast(0)
+                    )
+                } else {
+                    it
+                }
+            }
+        }
+        removePendingOpsForField(storeId, "saleId", saleId)
+        persistToPrefs()
     }
 
     fun deleteExpense(storeId: String, expenseId: String) {

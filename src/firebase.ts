@@ -431,20 +431,38 @@ export async function syncStoreToCloud(
     let syncedSales = 0;
     for (const sale of storeSales.slice(0, 50)) {
       const saleId = sanitizeDocId(sale.id);
-      const existingSale = await getDocFromServer(doc(db, `stores/${safeStoreId}/sales`, saleId)).catch(() => null);
+      const saleRef = doc(db, `stores/${safeStoreId}/sales`, saleId);
+      const existingSale = await getDocFromServer(saleRef).catch(() => null);
+      const cleanItem = sale.itemName.slice(0, 120);
+      const safeAmount = Math.max(0.01, Math.min(99999, sale.amount));
+      const cleanNote = sale.note ? sale.note.slice(0, 160) : null;
       if (!existingSale || !existingSale.exists()) {
-        await setDoc(doc(db, `stores/${safeStoreId}/sales`, saleId), {
+        await setDoc(saleRef, {
           rawVoiceText: (sale.rawVoiceText || sale.itemName).slice(0, 240),
-          itemName: sale.itemName.slice(0, 120),
-          amount: Math.max(0.01, Math.min(99999, sale.amount)),
+          itemName: cleanItem,
+          amount: safeAmount,
           employeeId: sanitizeDocId(sale.employeeId || 'owner'),
           employeeName: (sale.employeeName || 'Dueño').slice(0, 80),
           shiftId: sanitizeDocId(sale.shiftId || 'owner_shift'),
           barcode: sale.barcode ? sale.barcode.slice(0, 64) : null,
-          note: sale.note ? sale.note.slice(0, 160) : null,
+          note: cleanNote,
           createdAt: serverTimestamp(),
         });
         syncedSales++;
+      } else {
+        const remote = existingSale.data();
+        if (
+          remote.itemName !== cleanItem ||
+          remote.amount !== safeAmount ||
+          (remote.note ?? null) !== cleanNote
+        ) {
+          await updateDoc(saleRef, {
+            itemName: cleanItem,
+            amount: safeAmount,
+            note: cleanNote,
+          });
+          syncedSales++;
+        }
       }
     }
 
@@ -488,6 +506,49 @@ export async function syncStoreToCloud(
     return { syncedCatalog, syncedSales, syncedEmployees, syncedExpenses };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, storePath);
+  }
+}
+
+export async function updateCloudSale(
+  storeId: string,
+  saleId: string,
+  patch: { itemName: string; amount: number; note?: string | null }
+): Promise<void> {
+  const safeStoreId = sanitizeDocId(storeId);
+  const safeSaleId = sanitizeDocId(saleId);
+  const path = `stores/${safeStoreId}/sales/${safeSaleId}`;
+  const cleanName = patch.itemName.trim().slice(0, 120);
+  const numericAmount = Number(patch.amount);
+  if (!cleanName || !Number.isFinite(numericAmount) || numericAmount <= 0 || numericAmount >= 100000) {
+    throw new Error('Ingresa un detalle válido y un monto mayor a 0 y menor a S/ 100,000.');
+  }
+  const cleanNote = patch.note?.trim() ? patch.note.trim().slice(0, 160) : null;
+  try {
+    await updateDoc(doc(db, path), {
+      itemName: cleanName,
+      amount: numericAmount,
+      note: cleanNote,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCloudSale(storeId: string, saleId: string): Promise<void> {
+  const path = `stores/${sanitizeDocId(storeId)}/sales/${sanitizeDocId(saleId)}`;
+  try {
+    await deleteDoc(doc(db, path));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function deleteCloudExpense(storeId: string, expenseId: string): Promise<void> {
+  const path = `stores/${sanitizeDocId(storeId)}/expenses/${sanitizeDocId(expenseId)}`;
+  try {
+    await deleteDoc(doc(db, path));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 

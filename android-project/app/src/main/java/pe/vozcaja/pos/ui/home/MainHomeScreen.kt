@@ -102,7 +102,8 @@ fun MainHomeScreen(
                         onBack = { selectedTab = 0 }
                     )
                     2 -> HistoryScreen(
-                        store = store
+                        store = store,
+                        isOwner = isOwner
                     )
                     3 -> MyStoreScreen(
                         store = store,

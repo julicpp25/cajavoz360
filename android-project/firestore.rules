@@ -425,10 +425,13 @@ service cloud.firestore {
           && isValidId(storeId) && isValidId(saleId)
           && isValidSaleData(incoming())
           && incoming().createdAt == existing().createdAt
-          && incoming().amount == existing().amount
-          && incoming().diff(existing()).affectedKeys().hasOnly(['barcode', 'itemName', 'note'])
+          && incoming().employeeId == existing().employeeId
+          && incoming().employeeName == existing().employeeName
+          && incoming().shiftId == existing().shiftId
+          && incoming().rawVoiceText == existing().rawVoiceText
+          && incoming().diff(existing()).affectedKeys().hasOnly(['itemName', 'amount', 'barcode', 'note'])
           && (isSuperAdmin() || isStoreOwner(storeId));
-        allow delete: if isSignedIn() && isValidId(storeId) && isValidId(saleId) && isSuperAdmin();
+        allow delete: if isSignedIn() && isValidId(storeId) && isValidId(saleId) && (isSuperAdmin() || isStoreOwner(storeId));
       }
 
       // ----------------------------------------------------------------

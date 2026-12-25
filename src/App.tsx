@@ -33,6 +33,8 @@ import { downloadAndroidProjectZip } from './utils/exportZip';
 import { generateStoreCode, hashPin, verifyPin } from './utils/pinHash';
 import type { User } from 'firebase/auth';
 import {
+  deleteCloudExpense,
+  deleteCloudSale,
   fetchOwnerCloudData,
   FIREBASE_PROJECT_ID,
   FIRESTORE_DATABASE_ID,
@@ -45,6 +47,7 @@ import {
   signOutCloud,
   subscribeAuth,
   syncStoreToCloud,
+  updateCloudSale,
   wipeAllCloudStores,
 } from './firebase';
 
@@ -624,8 +627,92 @@ export default function App() {
     [activeStore, isOnline, notify, session]
   );
 
+  const handleUpdateSale = useCallback(
+    (saleId: string, patch: { itemName: string; amount: number; note?: string }) => {
+      if (session?.role === 'employee') {
+        notify('Solo el dueño puede editar ingresos.');
+        return;
+      }
+      const cleanName = patch.itemName.trim().slice(0, 120);
+      const nextAmount = Number(patch.amount);
+      if (!cleanName || !Number.isFinite(nextAmount) || nextAmount <= 0 || nextAmount >= 100000) {
+        notify('Ingresa un detalle válido y un monto mayor a 0.');
+        return;
+      }
+      const cleanNote = patch.note?.trim() ? patch.note.trim().slice(0, 160) : undefined;
+      const target = sales.find((s) => s.id === saleId);
+      if (!target) return;
+      const delta = nextAmount - target.amount;
+      setSales((prev) =>
+        prev.map((s) =>
+          s.id === saleId
+            ? {
+                ...s,
+                itemName: cleanName,
+                amount: nextAmount,
+                note: cleanNote,
+                pendingSync: s.pendingSync || !isOnline,
+              }
+            : s
+        )
+      );
+      setShifts((prev) =>
+        prev.map((sh) =>
+          sh.id === target.shiftId
+            ? {
+                ...sh,
+                totalSales: Math.max(0, Number((sh.totalSales + delta).toFixed(2))),
+              }
+            : sh
+        )
+      );
+      if (cloudUser && isOnline && activeStore) {
+        updateCloudSale(activeStore.id, saleId, {
+          itemName: cleanName,
+          amount: nextAmount,
+          note: cleanNote ?? null,
+        }).catch(() => undefined);
+      }
+      notify(`Ingreso actualizado: ${cleanName} (S/ ${nextAmount.toFixed(2)}).`);
+    },
+    [activeStore, cloudUser, isOnline, notify, sales, session?.role]
+  );
+
+  const handleDeleteSale = useCallback(
+    (saleId: string) => {
+      if (session?.role === 'employee') {
+        notify('Solo el dueño puede eliminar ingresos.');
+        return;
+      }
+      const target = sales.find((s) => s.id === saleId);
+      setSales((prev) => prev.filter((s) => s.id !== saleId));
+      if (target) {
+        setShifts((prev) =>
+          prev.map((sh) =>
+            sh.id === target.shiftId
+              ? {
+                  ...sh,
+                  totalSales: Math.max(0, Number((sh.totalSales - target.amount).toFixed(2))),
+                  saleCount: Math.max(0, sh.saleCount - 1),
+                }
+              : sh
+          )
+        );
+      }
+      if (cloudUser && isOnline && activeStore) {
+        deleteCloudSale(activeStore.id, saleId).catch(() => undefined);
+      }
+      notify('Ingreso eliminado por el dueño.');
+    },
+    [activeStore, cloudUser, isOnline, notify, sales, session?.role]
+  );
+
   const handleDeleteExpense = useCallback(
     (expenseId: string) => {
+      if (session?.role === 'employee') {
+        notify('Solo el dueño puede eliminar egresos.');
+        return;
+      }
       const target = expenses.find((e) => e.id === expenseId);
       setExpenses((prev) => prev.filter((e) => e.id !== expenseId));
       if (target) {
@@ -644,9 +731,12 @@ export default function App() {
           )
         );
       }
+      if (cloudUser && isOnline && activeStore) {
+        deleteCloudExpense(activeStore.id, expenseId).catch(() => undefined);
+      }
       notify('Egreso eliminado.');
     },
-    [expenses, notify]
+    [activeStore, cloudUser, expenses, isOnline, notify, session?.role]
   );
 
   const handleCloseShift = useCallback(
@@ -1402,6 +1492,8 @@ export default function App() {
                   onLoginOwner={handleLoginOwner}
                   onLoginEmployee={handleLoginEmployee}
                   onRecordSale={handleRecordSale}
+                  onUpdateSale={handleUpdateSale}
+                  onDeleteSale={handleDeleteSale}
                   onRecordExpense={handleRecordExpense}
                   onDeleteExpense={handleDeleteExpense}
                   onCloseShift={handleCloseShift}

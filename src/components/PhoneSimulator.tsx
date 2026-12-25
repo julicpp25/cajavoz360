@@ -118,6 +118,11 @@ interface PhoneSimulatorProps {
     barcode?: string | null;
     note?: string;
   }) => void;
+  onUpdateSale: (
+    saleId: string,
+    patch: { itemName: string; amount: number; note?: string }
+  ) => void;
+  onDeleteSale: (saleId: string) => void;
   onRecordExpense: (payload: {
     rawVoiceText?: string;
     description: string;
@@ -228,6 +233,8 @@ export function PhoneSimulator({
   onLoginOwner,
   onLoginEmployee,
   onRecordSale,
+  onUpdateSale,
+  onDeleteSale,
   onRecordExpense,
   onDeleteExpense,
   onCloseShift,
@@ -315,6 +322,14 @@ export function PhoneSimulator({
   const [scannerOpen, setScannerOpen] = useState<'pos' | 'catalog' | null>(null);
   const [scannerCodeInput, setScannerCodeInput] = useState('');
   const [lastCreatedNote, setLastCreatedNote] = useState<string | null>(null);
+  const [editingSale, setEditingSale] = useState<{
+    id: string;
+    itemName: string;
+    amountText: string;
+    note: string;
+  } | null>(null);
+  const [editingSaleError, setEditingSaleError] = useState<string | null>(null);
+  const [confirmDeleteSale, setConfirmDeleteSale] = useState<SaleDoc | null>(null);
 
   // Products / progressive stock editor state
   const [editingItemKey, setEditingItemKey] = useState<string | null>(null);
@@ -2127,8 +2142,40 @@ export function PhoneSimulator({
                               })}
                             </div>
                           </div>
-                          <div className="text-xs font-mono font-semibold text-[#0E7C5B] tabular-nums shrink-0">
-                            +{formatSoles(entry.sale.amount)}
+                          <div className="flex items-center gap-1 shrink-0">
+                            <div className="text-xs font-mono font-semibold text-[#0E7C5B] tabular-nums mr-0.5">
+                              +{formatSoles(entry.sale.amount)}
+                            </div>
+                            {isOwner && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingSale({
+                                      id: entry.sale.id,
+                                      itemName: entry.sale.itemName,
+                                      amountText: entry.sale.amount
+                                        .toFixed(2)
+                                        .replace(/\.00$/, ''),
+                                      note: entry.sale.note ?? '',
+                                    });
+                                    setEditingSaleError(null);
+                                  }}
+                                  aria-label="Editar ingreso"
+                                  className="p-1 text-slate-400 hover:text-slate-700"
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteSale(entry.sale)}
+                                  aria-label="Eliminar ingreso"
+                                  className="p-1 text-slate-400 hover:text-[#B91C1C]"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </>
+                            )}
                           </div>
                         </div>
                       ) : (
@@ -3315,8 +3362,40 @@ export function PhoneSimulator({
                                 })}
                               </div>
                             </div>
-                            <div className="text-xs font-mono font-semibold text-[#0E7C5B] tabular-nums shrink-0">
-                              +{formatSoles(m.sale.amount)}
+                            <div className="flex items-center gap-1 shrink-0">
+                              <div className="text-xs font-mono font-semibold text-[#0E7C5B] tabular-nums mr-0.5">
+                                +{formatSoles(m.sale.amount)}
+                              </div>
+                              {isOwner && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingSale({
+                                        id: m.sale.id,
+                                        itemName: m.sale.itemName,
+                                        amountText: m.sale.amount
+                                          .toFixed(2)
+                                          .replace(/\.00$/, ''),
+                                        note: m.sale.note ?? '',
+                                      });
+                                      setEditingSaleError(null);
+                                    }}
+                                    aria-label="Editar ingreso"
+                                    className="p-1 text-slate-400 hover:text-slate-700"
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteSale(m.sale)}
+                                    aria-label="Eliminar ingreso"
+                                    className="p-1 text-slate-400 hover:text-[#B91C1C]"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                </>
+                              )}
                             </div>
                           </div>
                         ) : (
@@ -4059,6 +4138,149 @@ export function PhoneSimulator({
                         ))}
                     </div>
                   )}
+                </div>
+              </div>
+            )}
+
+            {/* Owner-only Edit Sale Modal (Contingencia de error) */}
+            {isOwner && editingSale && (
+              <div className="absolute inset-0 z-40 bg-slate-900/45 flex items-center justify-center p-4">
+                <div className="w-full bg-white rounded-2xl p-4 space-y-3 shadow-xl">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-sm font-bold text-slate-900">Corregir ingreso</h4>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingSale(null);
+                        setEditingSaleError(null);
+                      }}
+                      className="text-xs text-slate-500"
+                    >
+                      Cerrar
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-slate-500 leading-snug">
+                    Solo el dueño puede modificar un ingreso registrado por error.
+                  </p>
+                  <div className="space-y-2">
+                    <input
+                      type="text"
+                      value={editingSale.itemName}
+                      onChange={(e) =>
+                        setEditingSale((prev) =>
+                          prev ? { ...prev, itemName: e.target.value } : prev
+                        )
+                      }
+                      placeholder={rubric.labelCatalogSingular}
+                      className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={editingSale.amountText}
+                      onChange={(e) =>
+                        setEditingSale((prev) =>
+                          prev ? { ...prev, amountText: e.target.value } : prev
+                        )
+                      }
+                      placeholder="Monto S/"
+                      className="w-full px-3 py-2 text-xs font-mono rounded-xl border border-slate-200 focus:outline-none tabular-nums"
+                    />
+                    <input
+                      type="text"
+                      value={editingSale.note}
+                      onChange={(e) =>
+                        setEditingSale((prev) =>
+                          prev ? { ...prev, note: e.target.value } : prev
+                        )
+                      }
+                      placeholder="Nota / motivo (opcional)"
+                      className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-none"
+                    />
+                  </div>
+                  {editingSaleError && (
+                    <p className="text-[11px] text-[#B91C1C]">{editingSaleError}</p>
+                  )}
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cleanName = editingSale.itemName.trim();
+                        const nextAmount = Number(
+                          editingSale.amountText.trim().replace(',', '.')
+                        );
+                        if (!cleanName) {
+                          setEditingSaleError('Ingresa el concepto o producto.');
+                          return;
+                        }
+                        if (
+                          !Number.isFinite(nextAmount) ||
+                          nextAmount <= 0 ||
+                          nextAmount >= 100000
+                        ) {
+                          setEditingSaleError('Ingresa un monto válido mayor a 0.');
+                          return;
+                        }
+                        onUpdateSale(editingSale.id, {
+                          itemName: cleanName,
+                          amount: nextAmount,
+                          note: editingSale.note.trim() || undefined,
+                        });
+                        setEditingSale(null);
+                        setEditingSaleError(null);
+                      }}
+                      className="flex-1 py-2 text-xs font-semibold rounded-xl text-white"
+                      style={{ backgroundColor: accent }}
+                    >
+                      Guardar cambio
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingSale(null);
+                        setEditingSaleError(null);
+                      }}
+                      className="px-3 py-2 text-xs font-medium rounded-xl border border-slate-200 text-slate-700"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Owner-only Delete Sale Confirmation Modal (Contingencia de error) */}
+            {isOwner && confirmDeleteSale && (
+              <div className="absolute inset-0 z-40 bg-slate-900/45 flex items-center justify-center p-4">
+                <div className="w-full bg-white rounded-2xl p-4 space-y-3 shadow-xl">
+                  <div className="text-sm font-bold text-[#B91C1C]">¿Eliminar ingreso?</div>
+                  <p className="text-xs text-slate-700 leading-relaxed">
+                    Vas a eliminar{' '}
+                    <span className="font-semibold">{confirmDeleteSale.itemName}</span> (
+                    <span className="font-mono font-semibold text-[#0E7C5B]">
+                      +{formatSoles(confirmDeleteSale.amount)}
+                    </span>
+                    ). Solo el dueño puede usar esta opción si hubo un error al cobrar.
+                  </p>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onDeleteSale(confirmDeleteSale.id);
+                        setConfirmDeleteSale(null);
+                      }}
+                      className="flex-1 py-2 text-xs font-semibold rounded-xl bg-[#B91C1C] text-white"
+                    >
+                      Sí, eliminar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteSale(null)}
+                      className="px-3 py-2 text-xs font-medium rounded-xl border border-slate-200 text-slate-700"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
                 </div>
               </div>
             )}

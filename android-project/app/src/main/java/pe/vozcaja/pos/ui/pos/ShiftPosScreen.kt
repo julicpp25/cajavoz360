@@ -39,6 +39,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.QrCodeScanner
@@ -213,6 +214,13 @@ fun ShiftPosScreen(
     var ownerPinDialogOpen by remember { mutableStateOf(false) }
     var ownerPinDraft by remember { mutableStateOf("") }
     var ownerPinError by remember { mutableStateOf<String?>(null) }
+
+    var saleToEdit by remember { mutableStateOf<Sale?>(null) }
+    var editSaleName by remember { mutableStateOf("") }
+    var editSaleAmount by remember { mutableStateOf("") }
+    var editSaleNote by remember { mutableStateOf("") }
+    var editSaleError by remember { mutableStateOf<String?>(null) }
+    var saleToDelete by remember { mutableStateOf<Sale?>(null) }
 
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -868,11 +876,43 @@ fun ShiftPosScreen(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                    Text(
-                                        text = String.format(Locale("es", "PE"), "+S/ %.2f", sale.amount),
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = String.format(Locale("es", "PE"), "+S/ %.2f", sale.amount),
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        if (isOwner) {
+                                            IconButton(
+                                                onClick = {
+                                                    saleToEdit = sale
+                                                    editSaleName = sale.itemName
+                                                    editSaleAmount = String.format(Locale.US, "%.2f", sale.amount).removeSuffix(".00")
+                                                    editSaleNote = sale.note.orEmpty()
+                                                    editSaleError = null
+                                                },
+                                                modifier = Modifier.size(30.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Edit,
+                                                    contentDescription = "Editar ingreso",
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { saleToDelete = sale },
+                                                modifier = Modifier.size(30.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Delete,
+                                                    contentDescription = "Eliminar ingreso",
+                                                    tint = MaterialTheme.colorScheme.error,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1091,6 +1131,115 @@ fun ShiftPosScreen(
             },
             dismissButton = {
                 TextButton(onClick = { ownerPinDialogOpen = false; ownerPinError = null }) { Text("Cancelar") }
+            }
+        )
+    }
+
+    if (isOwner && saleToEdit != null) {
+        val target = saleToEdit!!
+        AlertDialog(
+            onDismissRequest = { saleToEdit = null; editSaleError = null },
+            title = { Text("Corregir ingreso") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Solo el dueño puede editar un ingreso registrado por error.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = editSaleName,
+                        onValueChange = { editSaleName = it },
+                        label = { Text(rubric.labelCatalogSingular) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = editSaleAmount,
+                        onValueChange = { editSaleAmount = it },
+                        label = { Text("Monto (S/)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = editSaleNote,
+                        onValueChange = { editSaleNote = it },
+                        label = { Text("Nota / motivo (opcional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    editSaleError?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val cleanName = editSaleName.trim()
+                    val nextAmount = editSaleAmount.trim().replace(',', '.').toDoubleOrNull()
+                    if (cleanName.isBlank()) {
+                        editSaleError = "Ingresa el producto o concepto."
+                        return@Button
+                    }
+                    if (nextAmount == null || nextAmount <= 0.0 || nextAmount >= 100000.0) {
+                        editSaleError = "Ingresa un monto válido mayor a 0."
+                        return@Button
+                    }
+                    scope.launch {
+                        repository.updateSale(
+                            storeId = activeStore.id,
+                            sale = target,
+                            itemName = cleanName,
+                            amount = nextAmount,
+                            note = editSaleNote.trim().ifBlank { null },
+                            isOwner = isOwner
+                        ).onSuccess {
+                            saleToEdit = null
+                            editSaleError = null
+                            errorMessage = null
+                            statusMessage = "Ingreso actualizado: $cleanName (+S/ ${String.format(Locale("es", "PE"), "%.2f", nextAmount)})"
+                        }.onFailure { err ->
+                            editSaleError = err.message ?: "No se pudo actualizar el ingreso."
+                        }
+                    }
+                }) { Text("Guardar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { saleToEdit = null; editSaleError = null }) { Text("Cancelar") }
+            }
+        )
+    }
+
+    if (isOwner && saleToDelete != null) {
+        val target = saleToDelete!!
+        AlertDialog(
+            onDismissRequest = { saleToDelete = null },
+            title = { Text("¿Eliminar ingreso?") },
+            text = {
+                Text(
+                    "Se eliminará ${target.itemName} (+S/ ${String.format(Locale("es", "PE"), "%.2f", target.amount)}). Solo el dueño puede usar esta contingencia ante un error."
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    onClick = {
+                        scope.launch {
+                            repository.deleteSale(activeStore.id, target, isOwner = isOwner).onSuccess {
+                                saleToDelete = null
+                                errorMessage = null
+                                statusMessage = "Ingreso eliminado por el dueño."
+                            }.onFailure { err ->
+                                saleToDelete = null
+                                errorMessage = err.message ?: "No se pudo eliminar el ingreso."
+                            }
+                        }
+                    }
+                ) { Text("Eliminar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { saleToDelete = null }) { Text("Cancelar") }
             }
         )
     }
