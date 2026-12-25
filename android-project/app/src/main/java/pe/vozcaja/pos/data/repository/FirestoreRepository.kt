@@ -119,6 +119,9 @@ class FirestoreRepository(
 
     fun getLastOwnerEmail(): String = LocalDemoMemory.getLastOwnerEmail()
 
+    fun currentUserUidOrFallback(): String =
+        auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: "owner"
+
     fun signOut() {
         runCatching { auth.signOut() }
     }
@@ -600,71 +603,73 @@ class FirestoreRepository(
                 }
                 "SALE" -> {
                     val saleId = payload.getString("saleId")
-                    val shiftId = payload.getString("shiftId")
+                    val shiftId = payload.optString("shiftId").ifBlank { "owner_shift" }.take(128)
                     val amount = payload.getDouble("amount")
+                    val safeEmpId = payload.optString("employeeId").ifBlank { currentUserUidOrFallback() }.take(128)
+                    val safeEmpName = payload.optString("employeeName").ifBlank { "Dueño" }.take(80)
+                    val safeItemName = payload.optString("itemName").ifBlank { "Venta" }.take(120)
                     val saleRef = storesRef.document(storeId).collection("sales").document(saleId)
                     val shiftRef = storesRef.document(storeId).collection("shifts").document(shiftId)
-                    db.runBatch { batch ->
-                        batch.set(
-                            saleRef,
-                            mapOf(
-                                "rawVoiceText" to payload.optString("rawVoiceText").take(240),
-                                "itemName" to payload.optString("itemName").take(120),
-                                "amount" to amount,
-                                "employeeId" to payload.optString("employeeId").take(128),
-                                "employeeName" to payload.optString("employeeName").take(80),
-                                "shiftId" to shiftId.take(128),
-                                "barcode" to payload.optString("barcode").ifBlank { null }?.take(64),
-                                "note" to payload.optString("note").ifBlank { null }?.take(160),
-                                "createdAt" to FieldValue.serverTimestamp()
-                            )
+                    saleRef.set(
+                        mapOf(
+                            "rawVoiceText" to payload.optString("rawVoiceText").ifBlank { safeItemName }.take(240),
+                            "itemName" to safeItemName,
+                            "amount" to amount,
+                            "employeeId" to safeEmpId,
+                            "employeeName" to safeEmpName,
+                            "shiftId" to shiftId,
+                            "barcode" to payload.optString("barcode").ifBlank { null }?.take(64),
+                            "note" to payload.optString("note").ifBlank { null }?.take(160),
+                            "createdAt" to FieldValue.serverTimestamp()
                         )
-                        if (shiftId != "owner_shift") {
-                            batch.set(
-                                shiftRef,
+                    ).await()
+                    if (shiftId != "owner_shift") {
+                        runCatching {
+                            shiftRef.update(
                                 mapOf(
                                     "totalSales" to FieldValue.increment(amount),
                                     "saleCount" to FieldValue.increment(1)
-                                ),
-                                SetOptions.merge()
-                            )
+                                )
+                            ).await()
                         }
-                    }.await()
+                    }
                     LocalDemoMemory.markSaleSynced(storeId, saleId)
                 }
                 "EXPENSE" -> {
                     val expenseId = payload.getString("expenseId")
-                    val shiftId = payload.getString("shiftId")
+                    val shiftId = payload.optString("shiftId").ifBlank { "owner_shift" }.take(128)
                     val amount = payload.getDouble("amount")
+                    val safeEmpId = payload.optString("employeeId").ifBlank { currentUserUidOrFallback() }.take(128)
+                    val safeEmpName = payload.optString("employeeName").ifBlank { "Dueño" }.take(80)
+                    val safeDesc = payload.optString("description").ifBlank { "Egreso" }.take(160)
+                    val safeCat = ExpenseCategory.fromLabel(payload.optString("category", ExpenseCategory.MERCADERIA.label)).label
+                    val safeSource = ExpensePaymentSource.fromValue(payload.optString("paymentSource", ExpensePaymentSource.CAJA.value)).value
                     val expRef = storesRef.document(storeId).collection("expenses").document(expenseId)
                     val shiftRef = storesRef.document(storeId).collection("shifts").document(shiftId)
-                    db.runBatch { batch ->
-                        batch.set(
-                            expRef,
-                            mapOf(
-                                "description" to payload.optString("description").take(160),
-                                "amount" to amount,
-                                "category" to payload.optString("category", ExpenseCategory.MERCADERIA.label),
-                                "paymentSource" to payload.optString("paymentSource", ExpensePaymentSource.CAJA.value),
-                                "employeeId" to payload.optString("employeeId").take(128),
-                                "employeeName" to payload.optString("employeeName").take(80),
-                                "shiftId" to shiftId.take(128),
-                                "note" to payload.optString("note").ifBlank { null }?.take(160),
-                                "rawVoiceText" to payload.optString("rawVoiceText").ifBlank { null }?.take(240),
-                                "createdAt" to FieldValue.serverTimestamp()
-                            )
+                    expRef.set(
+                        mapOf(
+                            "description" to safeDesc,
+                            "amount" to amount,
+                            "category" to safeCat,
+                            "paymentSource" to safeSource,
+                            "employeeId" to safeEmpId,
+                            "employeeName" to safeEmpName,
+                            "shiftId" to shiftId,
+                            "note" to payload.optString("note").ifBlank { null }?.take(160),
+                            "rawVoiceText" to payload.optString("rawVoiceText").ifBlank { null }?.take(240),
+                            "createdAt" to FieldValue.serverTimestamp()
                         )
-                        if (shiftId != "owner_shift") {
-                            batch.set(
-                                shiftRef,
+                    ).await()
+                    if (shiftId != "owner_shift") {
+                        runCatching {
+                            shiftRef.update(
                                 mapOf(
                                     "totalExpenses" to FieldValue.increment(amount),
                                     "expenseCount" to FieldValue.increment(1)
-                                ),
-                                SetOptions.merge()
-                            )
+                                )
+                            ).await()
                         }
-                    }.await()
+                    }
                     LocalDemoMemory.markExpenseSynced(storeId, expenseId)
                 }
                 "CLOSE_SHIFT" -> {
@@ -718,18 +723,26 @@ class FirestoreRepository(
         barcode: String? = null,
         note: String? = null
     ): Result<Unit> = runCatching {
-        val saveLocalOffline = { queueSync: Boolean ->
+        val safeItemName = itemName.trim().ifBlank { "Venta rápida" }.take(120)
+        val safeShiftId = shiftId.trim().ifBlank { "owner_shift" }.take(128)
+        val safeEmpId = employeeId.trim().ifBlank { currentUserUidOrFallback() }.take(128)
+        val safeEmpName = employeeName.trim().ifBlank { "Dueño" }.take(80)
+        val safeRawVoice = rawVoiceText.trim().ifBlank { safeItemName }.take(240)
+        require(amount > 0.0 && amount < 100000.0) { "El monto debe ser mayor a 0 y menor a S/ 100,000." }
+
+        val saveLocalOffline = { queueSync: Boolean, forcedId: String? ->
             val created = LocalDemoMemory.recordSale(
                 storeId = storeId,
-                shiftId = shiftId,
-                employeeId = employeeId,
-                employeeName = employeeName,
-                rawVoiceText = rawVoiceText,
-                itemName = itemName,
+                shiftId = safeShiftId,
+                employeeId = safeEmpId,
+                employeeName = safeEmpName,
+                rawVoiceText = safeRawVoice,
+                itemName = safeItemName,
                 amount = amount,
-                barcode = barcode,
-                note = note,
-                pendingSync = queueSync
+                barcode = barcode?.trim()?.ifBlank { null }?.take(64),
+                note = note?.trim()?.ifBlank { null }?.take(160),
+                pendingSync = queueSync,
+                id = forcedId
             )
             if (queueSync) {
                 LocalDemoMemory.enqueuePendingOp(
@@ -737,11 +750,11 @@ class FirestoreRepository(
                     storeId = storeId,
                     payload = org.json.JSONObject().apply {
                         put("saleId", created.id)
-                        put("shiftId", shiftId)
-                        put("employeeId", employeeId)
-                        put("employeeName", employeeName)
-                        put("rawVoiceText", rawVoiceText)
-                        put("itemName", itemName)
+                        put("shiftId", safeShiftId)
+                        put("employeeId", safeEmpId)
+                        put("employeeName", safeEmpName)
+                        put("rawVoiceText", safeRawVoice)
+                        put("itemName", safeItemName)
                         put("amount", amount)
                         put("barcode", barcode.orEmpty())
                         put("note", note.orEmpty())
@@ -751,46 +764,52 @@ class FirestoreRepository(
         }
 
         if (isUsingPlaceholderFirebase()) {
-            saveLocalOffline(false)
+            saveLocalOffline(false, null)
             return@runCatching
         }
 
         if (!isDeviceOnline() || auth.currentUser == null) {
-            saveLocalOffline(true)
+            saveLocalOffline(true, null)
             return@runCatching
         }
 
         val saleRef = storesRef.document(storeId).collection("sales").document()
-        val shiftRef = storesRef.document(storeId).collection("shifts").document(shiftId)
+        val shiftRef = storesRef.document(storeId).collection("shifts").document(safeShiftId)
         try {
-            db.runBatch { batch ->
-                batch.set(
-                    saleRef,
-                    mapOf(
-                        "rawVoiceText" to rawVoiceText.take(240),
-                        "itemName" to itemName.take(120),
-                        "amount" to amount,
-                        "employeeId" to employeeId.take(128),
-                        "employeeName" to employeeName.take(80),
-                        "shiftId" to shiftId.take(128),
-                        "barcode" to barcode?.take(64),
-                        "note" to note?.take(160),
-                        "createdAt" to FieldValue.serverTimestamp()
-                    )
+            saleRef.set(
+                mapOf(
+                    "rawVoiceText" to safeRawVoice,
+                    "itemName" to safeItemName,
+                    "amount" to amount,
+                    "employeeId" to safeEmpId,
+                    "employeeName" to safeEmpName,
+                    "shiftId" to safeShiftId,
+                    "barcode" to barcode?.trim()?.ifBlank { null }?.take(64),
+                    "note" to note?.trim()?.ifBlank { null }?.take(160),
+                    "createdAt" to FieldValue.serverTimestamp()
                 )
-                if (shiftId != "owner_shift") {
-                    batch.set(
-                        shiftRef,
+            ).await()
+            saveLocalOffline(false, saleRef.id)
+            if (safeShiftId != "owner_shift") {
+                runCatching {
+                    shiftRef.update(
                         mapOf(
                             "totalSales" to FieldValue.increment(amount),
                             "saleCount" to FieldValue.increment(1)
-                        ),
-                        SetOptions.merge()
-                    )
+                        )
+                    ).await()
                 }
-            }.await()
+            }
         } catch (err: Exception) {
-            if (isNetworkError(err)) saveLocalOffline(true) else throw err
+            if (isNetworkError(err)) {
+                saveLocalOffline(true, saleRef.id)
+            } else {
+                val msg = err.message.orEmpty()
+                if (msg.contains("PERMISSION_DENIED", ignoreCase = true)) {
+                    throw SecurityException("Sin permisos en Firestore para guardar la venta. Verifica tu sesión o licencia.")
+                }
+                throw err
+            }
         }
     }
 
@@ -810,25 +829,31 @@ class FirestoreRepository(
         val cleanDesc = description.trim().take(160)
         val cleanCat = ExpenseCategory.fromLabel(category).label
         val cleanSource = ExpensePaymentSource.fromValue(paymentSource).value
+        val safeShiftId = shiftId.trim().ifBlank { "owner_shift" }.take(128)
+        val safeEmpId = employeeId.trim().ifBlank { currentUserUidOrFallback() }.take(128)
+        val safeEmpName = employeeName.trim().ifBlank { if (isOwner) "Dueño" else "Colaborador" }.take(80)
+        val safeNote = note?.trim()?.ifBlank { null }?.take(160)
+        val safeRawVoice = rawVoiceText?.trim()?.ifBlank { null }?.take(240)
         require(cleanDesc.isNotBlank()) { "Ingresa el detalle del egreso." }
-        require(amount > 0.0) { "El monto del egreso debe ser mayor a 0." }
+        require(amount > 0.0 && amount < 1000000.0) { "El monto del egreso debe ser mayor a 0 y menor a S/ 1,000,000." }
         if (!isOwner && cleanCat == ExpenseCategory.PERSONAL.label) {
             throw SecurityException("Solo el dueño puede registrar egresos de Personal.")
         }
 
-        val saveLocalOffline = { queueSync: Boolean ->
+        val saveLocalOffline = { queueSync: Boolean, forcedId: String? ->
             val created = LocalDemoMemory.recordExpense(
                 storeId = storeId,
-                shiftId = shiftId,
-                employeeId = employeeId,
-                employeeName = employeeName,
+                shiftId = safeShiftId,
+                employeeId = safeEmpId,
+                employeeName = safeEmpName,
                 description = cleanDesc,
                 amount = amount,
                 category = cleanCat,
                 paymentSource = cleanSource,
-                note = note?.trim()?.ifBlank { null },
-                rawVoiceText = rawVoiceText?.trim()?.ifBlank { null },
-                pendingSync = queueSync
+                note = safeNote,
+                rawVoiceText = safeRawVoice,
+                pendingSync = queueSync,
+                id = forcedId
             )
             if (queueSync) {
                 LocalDemoMemory.enqueuePendingOp(
@@ -836,62 +861,68 @@ class FirestoreRepository(
                     storeId = storeId,
                     payload = org.json.JSONObject().apply {
                         put("expenseId", created.id)
-                        put("shiftId", shiftId)
-                        put("employeeId", employeeId)
-                        put("employeeName", employeeName)
+                        put("shiftId", safeShiftId)
+                        put("employeeId", safeEmpId)
+                        put("employeeName", safeEmpName)
                         put("description", cleanDesc)
                         put("amount", amount)
                         put("category", cleanCat)
                         put("paymentSource", cleanSource)
-                        put("note", note.orEmpty())
-                        put("rawVoiceText", rawVoiceText.orEmpty())
+                        put("note", safeNote.orEmpty())
+                        put("rawVoiceText", safeRawVoice.orEmpty())
                     }
                 )
             }
         }
 
         if (isUsingPlaceholderFirebase()) {
-            saveLocalOffline(false)
+            saveLocalOffline(false, null)
             return@runCatching
         }
 
         if (!isDeviceOnline() || auth.currentUser == null) {
-            saveLocalOffline(true)
+            saveLocalOffline(true, null)
             return@runCatching
         }
 
         val expenseRef = storesRef.document(storeId).collection("expenses").document()
-        val shiftRef = storesRef.document(storeId).collection("shifts").document(shiftId)
+        val shiftRef = storesRef.document(storeId).collection("shifts").document(safeShiftId)
         try {
-            db.runBatch { batch ->
-                batch.set(
-                    expenseRef,
-                    mapOf(
-                        "description" to cleanDesc,
-                        "amount" to amount,
-                        "category" to cleanCat,
-                        "paymentSource" to cleanSource,
-                        "employeeId" to employeeId.take(128),
-                        "employeeName" to employeeName.take(80),
-                        "shiftId" to shiftId.take(128),
-                        "note" to note?.trim()?.ifBlank { null }?.take(160),
-                        "rawVoiceText" to rawVoiceText?.trim()?.ifBlank { null }?.take(240),
-                        "createdAt" to FieldValue.serverTimestamp()
-                    )
+            expenseRef.set(
+                mapOf(
+                    "description" to cleanDesc,
+                    "amount" to amount,
+                    "category" to cleanCat,
+                    "paymentSource" to cleanSource,
+                    "employeeId" to safeEmpId,
+                    "employeeName" to safeEmpName,
+                    "shiftId" to safeShiftId,
+                    "note" to safeNote,
+                    "rawVoiceText" to safeRawVoice,
+                    "createdAt" to FieldValue.serverTimestamp()
                 )
-                if (shiftId != "owner_shift") {
-                    batch.set(
-                        shiftRef,
+            ).await()
+            saveLocalOffline(false, expenseRef.id)
+            if (safeShiftId != "owner_shift") {
+                runCatching {
+                    shiftRef.update(
                         mapOf(
                             "totalExpenses" to FieldValue.increment(amount),
                             "expenseCount" to FieldValue.increment(1)
-                        ),
-                        SetOptions.merge()
-                    )
+                        )
+                    ).await()
                 }
-            }.await()
+            }
         } catch (err: Exception) {
-            if (isNetworkError(err)) saveLocalOffline(true) else throw err
+            if (isNetworkError(err)) {
+                saveLocalOffline(true, expenseRef.id)
+            } else {
+                val msg = err.message.orEmpty()
+                if (msg.contains("PERMISSION_DENIED", ignoreCase = true)) {
+                    throw SecurityException("No tienes permisos en Firestore para guardar egresos o el negocio está bloqueado.")
+                }
+                throw err
+            }
         }
     }
 
@@ -1866,12 +1897,15 @@ object LocalDemoMemory {
         amount: Double,
         barcode: String? = null,
         note: String? = null,
-        pendingSync: Boolean = false
+        pendingSync: Boolean = false,
+        id: String? = null
     ): Sale {
         val now = Timestamp.now()
         val sFlow = salesByStore.getOrPut(storeId) { MutableStateFlow(emptyList()) }
+        val resolvedId = id?.takeIf { it.isNotBlank() }
+            ?: "sale_${System.currentTimeMillis()}_${Random.nextInt(100, 999)}"
         val sale = Sale(
-            id = "sale_${System.currentTimeMillis()}_${Random.nextInt(100, 999)}",
+            id = resolvedId,
             rawVoiceText = rawVoiceText,
             itemName = itemName,
             amount = amount,
@@ -1883,7 +1917,7 @@ object LocalDemoMemory {
             createdAt = now,
             pendingSync = pendingSync
         )
-        sFlow.value = listOf(sale) + sFlow.value
+        sFlow.value = listOf(sale) + sFlow.value.filterNot { it.id == resolvedId }
 
         val shFlow = shiftsByStore.getOrPut(storeId) { MutableStateFlow(emptyList()) }
         val existingShift = shFlow.value.firstOrNull { it.id == shiftId }
@@ -1937,12 +1971,15 @@ object LocalDemoMemory {
         paymentSource: String,
         note: String? = null,
         rawVoiceText: String? = null,
-        pendingSync: Boolean = false
+        pendingSync: Boolean = false,
+        id: String? = null
     ): Expense {
         val now = Timestamp.now()
         val eFlow = expensesByStore.getOrPut(storeId) { MutableStateFlow(emptyList()) }
+        val resolvedId = id?.takeIf { it.isNotBlank() }
+            ?: "exp_${System.currentTimeMillis()}_${Random.nextInt(100, 999)}"
         val exp = Expense(
-            id = "exp_${System.currentTimeMillis()}_${Random.nextInt(100, 999)}",
+            id = resolvedId,
             description = description,
             amount = amount,
             category = category,
@@ -1955,7 +1992,7 @@ object LocalDemoMemory {
             createdAt = now,
             pendingSync = pendingSync
         )
-        eFlow.value = listOf(exp) + eFlow.value
+        eFlow.value = listOf(exp) + eFlow.value.filterNot { it.id == resolvedId }
 
         val shFlow = shiftsByStore.getOrPut(storeId) { MutableStateFlow(emptyList()) }
         val existingShift = shFlow.value.firstOrNull { it.id == shiftId }

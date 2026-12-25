@@ -30,7 +30,8 @@ object VoiceSaleParser {
         "nueve" to 9, "diez" to 10, "once" to 11, "doce" to 12, "trece" to 13,
         "catorce" to 14, "quince" to 15, "dieciseis" to 16, "diecisiete" to 17,
         "dieciocho" to 18, "diecinueve" to 19, "veinte" to 20, "veintiuno" to 21,
-        "veintidos" to 22, "veintitres" to 23, "veinticuatro" to 24, "veinticinco" to 25
+        "veintidos" to 22, "veintitres" to 23, "veinticuatro" to 24, "veinticinco" to 25,
+        "veintiseis" to 26, "veintisiete" to 27, "veintiocho" to 28, "veintinueve" to 29
     )
 
     private val tens = mapOf(
@@ -40,11 +41,25 @@ object VoiceSaleParser {
 
     private val hundreds = mapOf(
         "cien" to 100, "ciento" to 100, "doscientos" to 200,
-        "trescientos" to 300, "cuatrocientos" to 400, "quinientos" to 500
+        "trescientos" to 300, "cuatrocientos" to 400, "quinientos" to 500,
+        "seiscientos" to 600, "setecientos" to 700, "ochocientos" to 800, "novecientos" to 900
     )
 
-    private val numericTailRegex = Regex("(?:s/\\.?\\s*)?(\\d+(?:[.,]\\d{1,2})?)\\s*(?:soles?|sol)?\\s*$", RegexOption.IGNORE_CASE)
-    private val expensePrefixRegex = Regex("^(?:egreso|gasto|gast[eé]|pag[oóu][eé]?|pague|pagu[eé]|compr[aoeé]|salida|retiro)(?:\\s+de)?\\s+", RegexOption.IGNORE_CASE)
+    private val numericTailRegex = Regex("(?:s/\\.?\\s*)?(\\d{1,3}(?:,\\d{3})*(?:\\.\\d{1,2})?|\\d+(?:[.,]\\d{1,2})?)\\s*(?:soles?|sol)?\\s*$", RegexOption.IGNORE_CASE)
+    private val numericLeadRegex = Regex("^(?:s/\\.?\\s*)?(\\d{1,3}(?:,\\d{3})*(?:\\.\\d{1,2})?|\\d+(?:[.,]\\d{1,2})?)\\s*(?:soles?|sol)?(?:\\s+(?:en|de|por))?\\s+(.+)$", RegexOption.IGNORE_CASE)
+    private val expensePrefixRegex = Regex("^(?:egresos?|gastos?|gast[eé]|pagar|pag[oóu][eé]?|pague|pagu[eé]|compr[aoeé]|salidas?|retiros?)(?:\\s+(?:de|en|por|a))?\\s+", RegexOption.IGNORE_CASE)
+    private val expenseKeywordHintRegex = Regex("\\b(?:egreso|gasto|gast[eé]|pagar|pago|pagu[eé]|compra|compr[eé]|sueldo|salario|planilla|personal|alquiler|renta|flete|proveedor|mercader[ií]a|recibo|luz|agua|internet)\\b", RegexOption.IGNORE_CASE)
+
+    private fun parseNumericToken(raw: String): Double? {
+        val clean = raw.trim()
+        if (Regex("^\\d{1,3}(?:,\\d{3})+(?:\\.\\d{1,2})?$").matches(clean)) {
+            return clean.replace(",", "").toDoubleOrNull()
+        }
+        if (clean.contains(',') && !clean.contains('.')) {
+            return clean.replace(',', '.').toDoubleOrNull()
+        }
+        return clean.replace(",", "").toDoubleOrNull()
+    }
 
     fun inferExpenseCategory(text: String): ExpenseCategory {
         val norm = text.normalizeToken()
@@ -78,6 +93,15 @@ object VoiceSaleParser {
         }
 
         val parsed = parse(cleaned) ?: return null
+        if (expenseKeywordHintRegex.containsMatchIn(cleaned)) {
+            return ParsedMovement(
+                type = MovementType.EXPENSE,
+                rawText = cleaned,
+                itemName = parsed.itemName,
+                amount = parsed.amount,
+                category = inferExpenseCategory(cleaned)
+            )
+        }
         return ParsedMovement(
             type = MovementType.SALE,
             rawText = cleaned,
@@ -91,14 +115,24 @@ object VoiceSaleParser {
         val cleaned = rawInput.trim().replace(Regex("\\s+"), " ")
         if (cleaned.isBlank()) return null
 
-        // 1. Caso directo con número ("buzo 80", "gaseosa 12.50 soles")
+        // 1. Caso directo con número al final ("buzo 80", "gaseosa 12.50 soles")
         val numMatch = numericTailRegex.find(cleaned)
         if (numMatch != null) {
-            val amount = numMatch.groupValues[1].replace(',', '.').toDoubleOrNull()
+            val amount = parseNumericToken(numMatch.groupValues[1])
             if (amount != null && amount > 0) {
                 val itemRaw = cleaned.substring(0, numMatch.range.first)
                     .trimEnd(',', ';', '-', ' ')
-                    .ifBlank { "Venta rápida" }
+                    .ifBlank { "Movimiento" }
+                return ParsedSale(cleaned, itemRaw.capitalizeEs(), amount)
+            }
+        }
+
+        // 1b. Caso con número al inicio ("200 soles gaseosas", "S/ 1,000 mercaderia")
+        val leadMatch = numericLeadRegex.find(cleaned)
+        if (leadMatch != null) {
+            val amount = parseNumericToken(leadMatch.groupValues[1])
+            val itemRaw = leadMatch.groupValues[2].trim().trimStart(',', ';', '-', ' ')
+            if (amount != null && amount > 0 && itemRaw.isNotBlank()) {
                 return ParsedSale(cleaned, itemRaw.capitalizeEs(), amount)
             }
         }

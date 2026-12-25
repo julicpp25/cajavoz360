@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -159,7 +160,8 @@ fun ShiftPosScreen(
         if (!isOwner && shift != null) allSales.filter { it.shiftId == shift.id } else allSales
     }
 
-    val empIdForExpenses = shift?.employeeId ?: activeStore.ownerUid
+    val empIdForExpenses = shift?.employeeId?.ifBlank { null }
+        ?: activeStore.ownerUid.ifBlank { repository.currentUserUidOrFallback() }
     val expensesFlow = remember(activeStore.id, isOwner, empIdForExpenses) {
         repository.observeStoreExpenses(activeStore.id, isOwner, empIdForExpenses)
     }
@@ -200,6 +202,7 @@ fun ShiftPosScreen(
 
     var voiceDraft by remember { mutableStateOf("") }
     var hasPendingSale by remember { mutableStateOf(false) }
+    var isSavingMovement by remember { mutableStateOf(false) }
     var pendingRawText by remember { mutableStateOf("") }
     var pendingItemName by remember { mutableStateOf("") }
     var pendingAmountText by remember { mutableStateOf("") }
@@ -214,19 +217,44 @@ fun ShiftPosScreen(
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    fun loadForConfirmation(rawText: String) {
+    fun openManualMovement(targetMode: String) {
+        movementMode = targetMode
+        if (targetMode == "expense" && !isOwner && expenseCategory == ExpenseCategory.PERSONAL) {
+            expenseCategory = ExpenseCategory.OTROS
+        }
+        pendingRawText = if (targetMode == "expense") "Egreso manual" else "Registro manual"
+        pendingItemName = ""
+        pendingAmountText = ""
+        pendingNote = ""
+        pendingBarcode = null
+        hasPendingSale = true
+        errorMessage = null
+        statusMessage = if (targetMode == "expense") {
+            "Completa el concepto y monto del egreso."
+        } else {
+            "Completa el producto y monto de la venta."
+        }
+    }
+
+    fun loadForConfirmation(rawText: String, forcedMode: String? = null) {
         val clean = rawText.trim()
         if (clean.isBlank()) return
         val parsed = VoiceSaleParser.parseMovement(clean)
-        if (parsed?.type == MovementType.EXPENSE) {
-            movementMode = "expense"
-            expenseCategory = if (!isOwner && parsed.category == ExpenseCategory.PERSONAL) {
+        val effectiveMode = when {
+            forcedMode != null -> forcedMode
+            parsed?.type == MovementType.EXPENSE -> "expense"
+            movementMode == "expense" -> "expense"
+            else -> "sale"
+        }
+        movementMode = effectiveMode
+        if (effectiveMode == "expense") {
+            val inferred = parsed?.takeIf { it.type == MovementType.EXPENSE }?.category
+                ?: VoiceSaleParser.inferExpenseCategory(clean)
+            expenseCategory = if (!isOwner && inferred == ExpenseCategory.PERSONAL) {
                 ExpenseCategory.OTROS
             } else {
-                parsed.category
+                inferred
             }
-        } else if (parsed?.type == MovementType.SALE) {
-            movementMode = "sale"
         }
         pendingRawText = clean
         pendingItemName = parsed?.itemName ?: clean
@@ -239,11 +267,12 @@ fun ShiftPosScreen(
         errorMessage = if (parsed == null) {
             "No detecté el monto exacto. Ingresa el monto abajo y pulsa Guardar."
         } else null
-        statusMessage = if (movementMode == "expense") "Verifica el egreso antes de guardar." else "Verifica los datos antes de guardar."
+        statusMessage = if (effectiveMode == "expense") "Verifica el egreso antes de guardar." else "Verifica los datos antes de guardar."
         voiceDraft = ""
     }
 
     fun confirmAndSaveMovement() {
+        if (isSavingMovement) return
         val amount = pendingAmountText.trim().replace(',', '.').toDoubleOrNull()
         val itemName = pendingItemName.trim()
         if (itemName.isBlank()) {
@@ -254,62 +283,74 @@ fun ShiftPosScreen(
             errorMessage = "Ingresa un monto válido mayor a 0."
             return
         }
-        val activeShift = shift ?: Shift(
+        val safeOwnerUid = activeStore.ownerUid.ifBlank { repository.currentUserUidOrFallback() }
+        val activeShift = shift?.let {
+            it.copy(
+                id = it.id.ifBlank { "owner_shift" },
+                employeeId = it.employeeId.ifBlank { safeOwnerUid },
+                employeeName = it.employeeName.ifBlank { if (isOwner) "Dueño" else "Colaborador" }
+            )
+        } ?: Shift(
             id = "owner_shift",
-            employeeId = activeStore.ownerUid,
+            employeeId = safeOwnerUid,
             employeeName = "Dueño"
         )
 
+        isSavingMovement = true
         scope.launch {
-            if (movementMode == "expense") {
-                repository.recordExpense(
-                    storeId = activeStore.id,
-                    shiftId = activeShift.id,
-                    employeeId = activeShift.employeeId,
-                    employeeName = activeShift.employeeName,
-                    description = itemName,
-                    amount = amount,
-                    category = expenseCategory.label,
-                    paymentSource = expenseSource.value,
-                    isOwner = isOwner,
-                    note = pendingNote.trim().ifBlank { null },
-                    rawVoiceText = pendingRawText.ifBlank { null }
-                ).onSuccess {
-                    hasPendingSale = false
-                    pendingRawText = ""
-                    pendingItemName = ""
-                    pendingAmountText = ""
-                    pendingNote = ""
-                    pendingBarcode = null
-                    errorMessage = null
-                    statusMessage = "Egreso guardado: $itemName (-S/ ${String.format(Locale("es", "PE"), "%.2f", amount)})"
-                }.onFailure { err ->
-                    errorMessage = err.message ?: "No se pudo guardar el egreso."
+            try {
+                if (movementMode == "expense") {
+                    repository.recordExpense(
+                        storeId = activeStore.id,
+                        shiftId = activeShift.id,
+                        employeeId = activeShift.employeeId,
+                        employeeName = activeShift.employeeName,
+                        description = itemName,
+                        amount = amount,
+                        category = expenseCategory.label,
+                        paymentSource = expenseSource.value,
+                        isOwner = isOwner,
+                        note = pendingNote.trim().ifBlank { null },
+                        rawVoiceText = pendingRawText.ifBlank { null }
+                    ).onSuccess {
+                        hasPendingSale = false
+                        pendingRawText = ""
+                        pendingItemName = ""
+                        pendingAmountText = ""
+                        pendingNote = ""
+                        pendingBarcode = null
+                        errorMessage = null
+                        statusMessage = "Egreso guardado: $itemName (-S/ ${String.format(Locale("es", "PE"), "%.2f", amount)})"
+                    }.onFailure { err ->
+                        errorMessage = err.message ?: "No se pudo guardar el egreso."
+                    }
+                } else {
+                    val rawToStore = pendingRawText.ifBlank { "$itemName, $amount soles" }
+                    repository.recordVoiceSale(
+                        storeId = activeStore.id,
+                        shiftId = activeShift.id,
+                        employeeId = activeShift.employeeId,
+                        employeeName = activeShift.employeeName,
+                        rawVoiceText = rawToStore,
+                        itemName = itemName,
+                        amount = amount,
+                        barcode = pendingBarcode,
+                        note = pendingNote.trim().ifBlank { null }
+                    ).onSuccess {
+                        hasPendingSale = false
+                        pendingRawText = ""
+                        pendingItemName = ""
+                        pendingAmountText = ""
+                        pendingNote = ""
+                        pendingBarcode = null
+                        errorMessage = null
+                        statusMessage = "Venta guardada: $itemName (+S/ ${String.format(Locale("es", "PE"), "%.2f", amount)})"
+                    }.onFailure { err ->
+                        errorMessage = err.message ?: "No se pudo guardar la venta."
+                    }
                 }
-            } else {
-                val rawToStore = pendingRawText.ifBlank { "$itemName, $amount soles" }
-                repository.recordVoiceSale(
-                    storeId = activeStore.id,
-                    shiftId = activeShift.id,
-                    employeeId = activeShift.employeeId,
-                    employeeName = activeShift.employeeName,
-                    rawVoiceText = rawToStore,
-                    itemName = itemName,
-                    amount = amount,
-                    barcode = pendingBarcode,
-                    note = pendingNote.trim().ifBlank { null }
-                ).onSuccess {
-                    hasPendingSale = false
-                    pendingRawText = ""
-                    pendingItemName = ""
-                    pendingAmountText = ""
-                    pendingNote = ""
-                    pendingBarcode = null
-                    errorMessage = null
-                    statusMessage = "Venta guardada: $itemName (+S/ ${String.format(Locale("es", "PE"), "%.2f", amount)})"
-                }.onFailure { err ->
-                    errorMessage = err.message ?: "No se pudo guardar la venta."
-                }
+            } finally {
+                isSavingMovement = false
             }
         }
     }
@@ -391,346 +432,407 @@ fun ShiftPosScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .padding(horizontal = 18.dp, vertical = 12.dp),
+            .imePadding()
+            .padding(horizontal = 18.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        if (!online || pendingSyncCount > 0) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xFFFFFBEB))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = if (!online) "Sin internet · guardado local (${pendingSyncCount} por subir)"
-                    else "${pendingSyncCount} registros pendientes de subir...",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF92400E),
-                    modifier = Modifier.weight(1f)
-                )
-                if (!online) {
-                    TextButton(
-                        onClick = { openOfflineVoiceSettings(context) },
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (!online || pendingSyncCount > 0) {
+                item(key = "offline_banner") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFFFFFBEB))
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Voz offline", style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            text = if (!online) "Sin internet · guardado local (${pendingSyncCount} por subir)"
+                            else "${pendingSyncCount} registros pendientes de subir...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF92400E),
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (!online) {
+                            TextButton(
+                                onClick = { openOfflineVoiceSettings(context) },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                            ) {
+                                Text("Voz offline", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
                     }
                 }
             }
-        }
 
-        // Balance Hero Card con Ingresos, Egresos y Efectivo neto en caja
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .background(
-                    Brush.linearGradient(
-                        colors = listOf(
-                            MaterialTheme.colorScheme.primary,
-                            BrandIndigo
+            // Balance Hero Card con Ingresos, Egresos y Efectivo neto en caja
+            item(key = "hero_card") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(
+                                    MaterialTheme.colorScheme.primary,
+                                    BrandIndigo
+                                )
+                            )
                         )
-                    )
-                )
-                .padding(horizontal = 16.dp, vertical = 14.dp)
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = activeStore.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                                Text(
+                                    text = "${rubric.labelStaff}: ${shift?.employeeName ?: "Dueño"}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White.copy(alpha = 0.85f)
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                IconButton(onClick = onLockCashier, modifier = Modifier.size(34.dp)) {
+                                    Icon(
+                                        imageVector = Icons.Default.Lock,
+                                        contentDescription = "Cambiar cajero",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                OutlinedButton(
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    onClick = { if (savedCatalog.isNotEmpty()) quickPickOpen = true else onOpenCatalog() }
+                                ) {
+                                    Text(rubric.labelCatalog, style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
                         Text(
-                            text = activeStore.name,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
+                            text = String.format(Locale("es", "PE"), "S/ %.2f", netCash),
+                            style = MaterialTheme.typography.headlineLarge,
+                            fontWeight = FontWeight.ExtraBold,
                             color = Color.White
                         )
-                        Text(
-                            text = "${rubric.labelStaff}: ${shift?.employeeName ?: "Dueño"}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.85f)
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        IconButton(onClick = onLockCashier, modifier = Modifier.size(34.dp)) {
-                            Icon(
-                                imageVector = Icons.Default.Lock,
-                                contentDescription = "Cambiar cajero",
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        OutlinedButton(
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            onClick = { if (savedCatalog.isNotEmpty()) quickPickOpen = true else onOpenCatalog() }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(rubric.labelCatalog, style = MaterialTheme.typography.labelMedium)
+                            Text(
+                                text = "Ingresos (${savedSales.size}): +S/ ${String.format(Locale("es", "PE"), "%.2f", totalIncome)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White.copy(alpha = 0.92f)
+                            )
+                            Text(
+                                text = "Egresos (${shiftExpenses.size}): -S/ ${String.format(Locale("es", "PE"), "%.2f", totalExpenses)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color(0xFFFECACA),
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                     }
                 }
-                Text(
-                    text = String.format(Locale("es", "PE"), "S/ %.2f", netCash),
-                    style = MaterialTheme.typography.headlineLarge,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = Color.White
-                )
+            }
+
+            // Toggle rápido Ingreso (Venta) vs Egreso (Gasto / Compra) + Escáner QR/Barras
+            item(key = "mode_toggle") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Ingresos (${savedSales.size}): +S/ ${String.format(Locale("es", "PE"), "%.2f", totalIncome)}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color.White.copy(alpha = 0.92f)
+                    FilterChip(
+                        selected = movementMode == "sale",
+                        onClick = { movementMode = "sale" },
+                        label = { Text("Ingreso (+)") },
+                        modifier = Modifier.weight(1f)
                     )
-                    Text(
-                        text = "Egresos (${shiftExpenses.size}): -S/ ${String.format(Locale("es", "PE"), "%.2f", totalExpenses)}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color(0xFFFECACA),
-                        fontWeight = FontWeight.SemiBold
+                    FilterChip(
+                        selected = movementMode == "expense",
+                        onClick = {
+                            movementMode = "expense"
+                            if (!isOwner && expenseCategory == ExpenseCategory.PERSONAL) {
+                                expenseCategory = ExpenseCategory.OTROS
+                            }
+                        },
+                        label = { Text("Egreso (-)") },
+                        modifier = Modifier.weight(1f)
                     )
+                    OutlinedButton(
+                        onClick = { launchBarcodeScanner() },
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Icon(Icons.Default.QrCodeScanner, contentDescription = "Escanear", modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Escanear", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             }
-        }
 
-        // Toggle rápido Ingreso (Venta) vs Egreso (Gasto / Compra) + Escáner QR/Barras
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            FilterChip(
-                selected = movementMode == "sale",
-                onClick = { movementMode = "sale" },
-                label = { Text("Ingreso (+)") },
-                modifier = Modifier.weight(1f)
-            )
-            FilterChip(
-                selected = movementMode == "expense",
-                onClick = { movementMode = "expense" },
-                label = { Text("Egreso (-)") },
-                modifier = Modifier.weight(1f)
-            )
-            OutlinedButton(
-                onClick = { launchBarcodeScanner() },
-                shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-            ) {
-                Icon(Icons.Default.QrCodeScanner, contentDescription = "Escanear", modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Escanear", style = MaterialTheme.typography.labelMedium)
-            }
-        }
-
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(92.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (movementMode == "expense") Color(0xFFFEE2E2)
-                        else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Button(
-                    onClick = {
-                        val currentlyOnline = isDeviceOnline(context)
-                        online = currentlyOnline
-                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (currentlyOnline) "es-PE" else "es-US")
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, if (currentlyOnline) "es-PE" else "es-US")
-                            if (!currentlyOnline) {
-                                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            if (!hasPendingSale) {
+                item(key = "mic_block") {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(92.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (movementMode == "expense") Color(0xFFFEE2E2)
+                                    else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Button(
+                                onClick = {
+                                    val currentlyOnline = isDeviceOnline(context)
+                                    online = currentlyOnline
+                                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (currentlyOnline) "es-PE" else "es-US")
+                                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, if (currentlyOnline) "es-PE" else "es-US")
+                                        if (!currentlyOnline) {
+                                            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                                        }
+                                        putExtra(
+                                            RecognizerIntent.EXTRA_PROMPT,
+                                            if (movementMode == "expense") "Ej. egreso gaseosas, doscientos soles" else "Ej. ${rubric.voiceExamples.first()}"
+                                        )
+                                    }
+                                    runCatching { voiceLauncher.launch(intent) }.onFailure {
+                                        errorMessage = if (!currentlyOnline) {
+                                            "Sin red y sin paquete de voz offline. Descárgalo en Ajustes o escribe abajo."
+                                        } else {
+                                            "Voz no disponible ahora. Escribe abajo o usa Escanear."
+                                        }
+                                    }
+                                },
+                                colors = if (movementMode == "expense") {
+                                    ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                                } else {
+                                    ButtonDefaults.buttonColors()
+                                },
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(0.dp),
+                                modifier = Modifier.size(74.dp)
+                            ) {
+                                Icon(Icons.Default.Mic, contentDescription = "Dictar", modifier = Modifier.size(34.dp))
                             }
-                            putExtra(
-                                RecognizerIntent.EXTRA_PROMPT,
-                                if (movementMode == "expense") "Ej. egreso gaseosas, doscientos soles" else "Ej. ${rubric.voiceExamples.first()}"
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        val samplePhrase = if (movementMode == "expense") "egreso compra mercaderia, 200 soles" else rubric.voiceExamples.first()
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (movementMode == "expense") Color(0xFFFEE2E2) else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                            modifier = Modifier.clickable { loadForConfirmation(samplePhrase, forcedMode = movementMode) }
+                        ) {
+                            Text(
+                                text = "Toca mic o prueba: \"$samplePhrase\"",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = if (movementMode == "expense") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                             )
                         }
-                        runCatching { voiceLauncher.launch(intent) }.onFailure {
-                            errorMessage = if (!currentlyOnline) {
-                                "Sin red y sin paquete de voz offline. Descárgalo en Ajustes o escribe abajo."
-                            } else {
-                                "Voz no disponible ahora. Escribe abajo o usa Escanear."
-                            }
-                        }
-                    },
-                    colors = if (movementMode == "expense") {
-                        ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                    } else {
-                        ButtonDefaults.buttonColors()
-                    },
-                    shape = CircleShape,
-                    contentPadding = PaddingValues(0.dp),
-                    modifier = Modifier.size(74.dp)
-                ) {
-                    Icon(Icons.Default.Mic, contentDescription = "Dictar", modifier = Modifier.size(34.dp))
+                    }
                 }
             }
-            Spacer(modifier = Modifier.height(4.dp))
-            val samplePhrase = if (movementMode == "expense") "egreso compra mercaderia, 200 soles" else rubric.voiceExamples.first()
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = if (movementMode == "expense") Color(0xFFFEE2E2) else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                modifier = Modifier.clickable { loadForConfirmation(samplePhrase) }
-            ) {
-                Text(
-                    text = "Toca mic o prueba: \"$samplePhrase\"",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Medium,
-                    color = if (movementMode == "expense") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                )
-            }
-        }
 
-        if (hasPendingSale) {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(
-                    1.5.dp,
-                    if (movementMode == "expense") MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
-                    else MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
-                ),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = if (movementMode == "expense") "Confirmar Egreso" else "Verifica antes de guardar",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = if (movementMode == "expense") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                    )
-                    if (!pendingBarcode.isNullOrBlank()) {
-                        Text(
-                            text = "Código: $pendingBarcode",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedTextField(
-                            value = pendingItemName,
-                            onValueChange = { pendingItemName = it },
-                            label = { Text(if (movementMode == "expense") "Concepto del egreso" else rubric.labelCatalogSingular) },
-                            shape = RoundedCornerShape(10.dp),
-                            singleLine = true,
-                            modifier = Modifier.weight(1.4f)
-                        )
-                        OutlinedTextField(
-                            value = pendingAmountText,
-                            onValueChange = { pendingAmountText = it },
-                            label = { Text("S/") },
-                            shape = RoundedCornerShape(10.dp),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            singleLine = true,
-                            modifier = Modifier.weight(0.8f)
-                        )
-                    }
-                    if (movementMode == "expense") {
-                        val availableCategories = remember(isOwner) {
-                            if (isOwner) ExpenseCategory.entries else ExpenseCategory.entries.filter { it != ExpenseCategory.PERSONAL }
-                        }
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(availableCategories) { cat ->
-                                FilterChip(
-                                    selected = expenseCategory == cat,
-                                    onClick = { expenseCategory = cat },
-                                    label = { Text(cat.label, style = MaterialTheme.typography.labelSmall) }
-                                )
-                            }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                            ExpensePaymentSource.entries.forEach { src ->
-                                FilterChip(
-                                    selected = expenseSource == src,
-                                    onClick = { expenseSource = src },
-                                    label = { Text("Sale de: ${src.label}", style = MaterialTheme.typography.labelSmall) },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                        }
-                    }
-                    OutlinedTextField(
-                        value = pendingNote,
-                        onValueChange = { pendingNote = it },
-                        label = { Text(if (movementMode == "expense") "Nota / Comprobante (opcional)" else "${rubric.labelNote} (opcional)") },
-                        shape = RoundedCornerShape(10.dp),
-                        singleLine = true,
+            item(key = "movement_form") {
+                if (hasPendingSale) {
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(
+                            1.5.dp,
+                            if (movementMode == "expense") MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
+                            else MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                        ),
                         modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        Button(
-                            onClick = { confirmAndSaveMovement() },
-                            colors = if (movementMode == "expense") ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error) else ButtonDefaults.buttonColors(),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Text(if (movementMode == "expense") "  Guardar egreso" else "  Guardar venta")
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = if (movementMode == "expense") "Confirmar Egreso" else "Verifica antes de guardar",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (movementMode == "expense") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                            )
+                            if (!pendingBarcode.isNullOrBlank()) {
+                                Text(
+                                    text = "Código: $pendingBarcode",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                OutlinedTextField(
+                                    value = pendingItemName,
+                                    onValueChange = { pendingItemName = it },
+                                    label = { Text(if (movementMode == "expense") "Concepto del egreso" else rubric.labelCatalogSingular) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1.4f)
+                                )
+                                OutlinedTextField(
+                                    value = pendingAmountText,
+                                    onValueChange = { pendingAmountText = it },
+                                    label = { Text("S/") },
+                                    shape = RoundedCornerShape(10.dp),
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(0.8f)
+                                )
+                            }
+                            if (movementMode == "expense") {
+                                val availableCategories = remember(isOwner) {
+                                    if (isOwner) ExpenseCategory.entries else ExpenseCategory.entries.filter { it != ExpenseCategory.PERSONAL }
+                                }
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    items(availableCategories) { cat ->
+                                        FilterChip(
+                                            selected = expenseCategory == cat,
+                                            onClick = { expenseCategory = cat },
+                                            label = { Text(cat.label, style = MaterialTheme.typography.labelSmall) }
+                                        )
+                                    }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                    ExpensePaymentSource.entries.forEach { src ->
+                                        FilterChip(
+                                            selected = expenseSource == src,
+                                            onClick = { expenseSource = src },
+                                            label = { Text("Sale de: ${src.label}", style = MaterialTheme.typography.labelSmall) },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+                            }
+                            OutlinedTextField(
+                                value = pendingNote,
+                                onValueChange = { pendingNote = it },
+                                label = { Text(if (movementMode == "expense") "Nota / Comprobante (opcional)" else "${rubric.labelNote} (opcional)") },
+                                shape = RoundedCornerShape(10.dp),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                Button(
+                                    onClick = { confirmAndSaveMovement() },
+                                    enabled = !isSavingMovement,
+                                    colors = if (movementMode == "expense") ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error) else ButtonDefaults.buttonColors(),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Text(
+                                        when {
+                                            isSavingMovement -> "  Guardando..."
+                                            movementMode == "expense" -> "  Guardar egreso"
+                                            else -> "  Guardar venta"
+                                        }
+                                    )
+                                }
+                                OutlinedButton(
+                                    shape = RoundedCornerShape(10.dp),
+                                    enabled = !isSavingMovement,
+                                    onClick = {
+                                        hasPendingSale = false
+                                        pendingBarcode = null
+                                        errorMessage = null
+                                    }
+                                ) { Text("Descartar") }
+                            }
+                        }
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            OutlinedTextField(
+                                value = voiceDraft,
+                                onValueChange = { voiceDraft = it },
+                                label = {
+                                    Text(if (movementMode == "expense") "Ej. pago gaseosa 200" else "O escribe ej. ${rubric.voiceExamples.first()}")
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = { loadForConfirmation(voiceDraft, forcedMode = movementMode) },
+                                enabled = voiceDraft.isNotBlank(),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.height(54.dp)
+                            ) { Text("Revisar") }
                         }
                         OutlinedButton(
-                            shape = RoundedCornerShape(10.dp),
-                            onClick = {
-                                hasPendingSale = false
-                                pendingBarcode = null
-                                errorMessage = null
-                            }
-                        ) { Text("Descartar") }
+                            onClick = { openManualMovement(movementMode) },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (movementMode == "expense") MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
+                                else MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                            ),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = if (movementMode == "expense") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = if (movementMode == "expense") "+ Anotar egreso manual" else "+ Anotar ingreso manual",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
             }
-        } else {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                OutlinedTextField(
-                    value = voiceDraft,
-                    onValueChange = { voiceDraft = it },
-                    label = {
-                        Text(if (movementMode == "expense") "Ej. pago gaseosa 200" else "O escribe ej. ${rubric.voiceExamples.first()}")
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                Button(
-                    onClick = { loadForConfirmation(voiceDraft) },
-                    enabled = voiceDraft.isNotBlank(),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.height(54.dp)
-                ) { Text("Revisar") }
-            }
-        }
 
-        errorMessage?.let { Text(text = it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-        statusMessage?.let { Text(text = it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium) }
-
-        if (timelineRows.isEmpty()) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier.weight(1f).fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Aún no hay movimientos en este turno.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (errorMessage != null || statusMessage != null) {
+                item(key = "feedback_messages") {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        errorMessage?.let { Text(text = it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                        statusMessage?.let { Text(text = it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium) }
+                    }
                 }
             }
-        } else {
-            LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+
+            if (timelineRows.isEmpty()) {
+                item(key = "empty_timeline") {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp, horizontal = 16.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("Aún no hay movimientos en este turno.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            } else {
                 items(
                     items = timelineRows,
                     key = { row ->
@@ -832,58 +934,60 @@ fun ShiftPosScreen(
             }
         }
 
-        // Control de cierre: el colaborador solo cierra enviando resumen por WhatsApp (o PIN del dueño si falla WhatsApp)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            Button(
-                colors = ButtonDefaults.buttonColors(containerColor = WhatsappGreen),
-                shape = RoundedCornerShape(14.dp),
-                onClick = {
-                    val now = SimpleDateFormat("HH:mm", Locale("es", "PE")).format(Date())
-                    val text = WhatsappShareHelper.buildShiftSummaryText(
-                        storeName = activeStore.name,
-                        storeCode = activeStore.code,
-                        employeeName = shift?.employeeName ?: "Dueño",
-                        openedTime = "Inicio",
-                        closedTime = now,
-                        saleCount = savedSales.size,
-                        totalSales = totalIncome,
-                        expenseCount = shiftExpenses.size,
-                        totalExpenses = totalExpenses,
-                        cashExpenses = cashExpenses
-                    )
-                    scope.launch {
-                        shift?.id?.let { repository.closeShift(activeStore.id, it, sentWhatsapp = true, closedWithoutWhatsapp = false) }
-                    }
-                    WhatsappShareHelper.openWhatsappChat(context, activeStore.whatsapp, text)
-                    if (!isOwner) onLogout()
-                },
-                modifier = Modifier.weight(1f)
-            ) {
-                Text(if (isOwner) "Cerrar y WhatsApp" else "Cerrar turno y enviar por WhatsApp", fontWeight = FontWeight.Bold)
-            }
-            if (isOwner) {
-                OutlinedButton(shape = RoundedCornerShape(14.dp), onClick = onLogout) { Text("Salir") }
-            }
-        }
-
-        if (!isOwner) {
-            TextButton(
-                onClick = {
-                    if (savedSales.isEmpty() && shiftExpenses.isEmpty()) {
+        if (!hasPendingSale) {
+            // Control de cierre: el colaborador solo cierra enviando resumen por WhatsApp (o PIN del dueño si falla WhatsApp)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = WhatsappGreen),
+                    shape = RoundedCornerShape(14.dp),
+                    onClick = {
+                        val now = SimpleDateFormat("HH:mm", Locale("es", "PE")).format(Date())
+                        val text = WhatsappShareHelper.buildShiftSummaryText(
+                            storeName = activeStore.name,
+                            storeCode = activeStore.code,
+                            employeeName = shift?.employeeName ?: "Dueño",
+                            openedTime = "Inicio",
+                            closedTime = now,
+                            saleCount = savedSales.size,
+                            totalSales = totalIncome,
+                            expenseCount = shiftExpenses.size,
+                            totalExpenses = totalExpenses,
+                            cashExpenses = cashExpenses
+                        )
                         scope.launch {
-                            shift?.id?.let { repository.closeShift(activeStore.id, it, sentWhatsapp = false, closedWithoutWhatsapp = true) }
+                            shift?.id?.let { repository.closeShift(activeStore.id, it, sentWhatsapp = true, closedWithoutWhatsapp = false) }
                         }
-                        onLogout()
-                    } else {
-                        ownerPinDialogOpen = true
-                    }
-                },
-                modifier = Modifier.align(Alignment.CenterHorizontally)
-            ) {
-                Text(
-                    if (savedSales.isEmpty() && shiftExpenses.isEmpty()) "Cerrar turno sin movimientos" else "Salir sin WhatsApp (PIN dueño)",
-                    style = MaterialTheme.typography.bodySmall
-                )
+                        WhatsappShareHelper.openWhatsappChat(context, activeStore.whatsapp, text)
+                        if (!isOwner) onLogout()
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(if (isOwner) "Cerrar y WhatsApp" else "Cerrar turno y enviar por WhatsApp", fontWeight = FontWeight.Bold)
+                }
+                if (isOwner) {
+                    OutlinedButton(shape = RoundedCornerShape(14.dp), onClick = onLogout) { Text("Salir") }
+                }
+            }
+
+            if (!isOwner) {
+                TextButton(
+                    onClick = {
+                        if (savedSales.isEmpty() && shiftExpenses.isEmpty()) {
+                            scope.launch {
+                                shift?.id?.let { repository.closeShift(activeStore.id, it, sentWhatsapp = false, closedWithoutWhatsapp = true) }
+                            }
+                            onLogout()
+                        } else {
+                            ownerPinDialogOpen = true
+                        }
+                    },
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                ) {
+                    Text(
+                        if (savedSales.isEmpty() && shiftExpenses.isEmpty()) "Cerrar turno sin movimientos" else "Salir sin WhatsApp (PIN dueño)",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
             }
         }
     }

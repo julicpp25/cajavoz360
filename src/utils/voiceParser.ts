@@ -111,6 +111,17 @@ function parseSpanishNumberTokens(tokens: string[]): number | null {
   return matched ? total + current : null;
 }
 
+function parseNumericToken(rawNum: string): number {
+  let clean = rawNum.trim();
+  // "1,000" or "1,000.50" -> remove thousands comma; "12,50" -> replace decimal comma with dot
+  if (/^\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?$/.test(clean)) {
+    clean = clean.replace(/,/g, '');
+  } else {
+    clean = clean.replace(',', '.');
+  }
+  return parseFloat(clean);
+}
+
 /**
  * Convierte frases rápidas de mostrador en español a ítem + monto en soles.
  * Ejemplos:
@@ -118,16 +129,17 @@ function parseSpanishNumberTokens(tokens: string[]): number | null {
  * - "dos polos sesenta soles" -> { itemName: "Dos polos", amount: 60 }
  * - "gaseosa tres litros doce cincuenta" -> { itemName: "Gaseosa tres litros", amount: 12.5 }
  * - "jean azul 95.50" -> { itemName: "Jean azul", amount: 95.5 }
+ * - "200 soles gaseosas" -> { itemName: "Gaseosas", amount: 200 }
  */
 export function parseVoiceSale(rawInput: string): ParsedVoiceSale | null {
   const cleaned = rawInput.trim().replace(/\s+/g, ' ');
   if (!cleaned) return null;
 
-  // 1. Detectar monto numérico directo (ej. "80", "80.50", "S/ 12,50")
-  const numericRegex = /(?:s\/\.?\s*)?(\d+(?:[.,]\d{1,2})?)\s*(?:soles?|sol)?\s*$/i;
-  const numMatch = cleaned.match(numericRegex);
+  // 1. Detectar monto numérico al final (ej. "80", "80.50", "S/ 12,50", "1,000 soles")
+  const numericTailRegex = /(?:s\/\.?\s*)?(\d+(?:,\d{3})*(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*(?:soles?|sol)?\s*$/i;
+  const numMatch = cleaned.match(numericTailRegex);
   if (numMatch) {
-    const amount = parseFloat(numMatch[1].replace(',', '.'));
+    const amount = parseNumericToken(numMatch[1]);
     if (Number.isFinite(amount) && amount > 0) {
       const itemRaw = cleaned
         .slice(0, numMatch.index ?? cleaned.length)
@@ -136,6 +148,22 @@ export function parseVoiceSale(rawInput: string): ParsedVoiceSale | null {
         .trim();
       const itemName = capitalizeFirst(itemRaw || 'Venta rápida');
       return { rawText: cleaned, itemName, amount, confidence: 'high' };
+    }
+  }
+
+  // 1b. Detectar monto numérico al inicio (ej. "200 soles gaseosas", "S/ 1000 mercadería")
+  const numericLeadRegex = /^(?:s\/\.?\s*)?(\d+(?:,\d{3})*(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*(?:soles?|sol)?(?:\s+(?:de|en|por))?\s+(.+)$/i;
+  const leadMatch = cleaned.match(numericLeadRegex);
+  if (leadMatch) {
+    const amount = parseNumericToken(leadMatch[1]);
+    const itemRaw = leadMatch[2].replace(/^[,;\-–]+\s*/, '').trim();
+    if (Number.isFinite(amount) && amount > 0 && itemRaw) {
+      return {
+        rawText: cleaned,
+        itemName: capitalizeFirst(itemRaw),
+        amount,
+        confidence: 'high',
+      };
     }
   }
 
@@ -262,11 +290,11 @@ export function parseVoiceMovement(rawInput: string): ParsedMovement | null {
   if (!cleaned) return null;
   const norm = stripAccents(cleaned);
   const isExpense =
-    /^(egreso|gasto|compra|pago|pague|compre|adelanto|sueldo|alquiler|flete|pasaje|proveedor)\b/.test(norm) ||
+    /^(egreso|gasto|gaste|compra|compre|pago|pagar|pague|adelanto|sueldo|alquiler|flete|pasaje|proveedor|salida|retiro)\b/.test(norm) ||
     /\b(egreso|gasto|compra de mercaderia|pago de personal|pago de gaseosas|pago de servicio)\b/.test(norm);
 
   const strippedForParse = isExpense
-    ? cleaned.replace(/^(egreso|gasto)\s*[:,-]?\s*/i, '').trim()
+    ? cleaned.replace(/^(egreso|gasto)\s*(?:de\s+)?[:,-]?\s*/i, '').trim()
     : cleaned;
   const parsed = parseVoiceSale(strippedForParse || cleaned);
   if (!parsed) return null;

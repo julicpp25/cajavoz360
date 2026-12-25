@@ -760,13 +760,38 @@ export function PhoneSimulator({
     if (!parsed) {
       setVoiceError(
         resolvedType === 'expense'
-          ? 'No detecté el monto exacto. Ingresa cuánto salió abajo y pulsa Guardar egreso.'
+          ? 'Ingresa cuánto salió en S/ y pulsa Guardar egreso.'
           : 'No detecté el monto exacto. Ingresa el precio abajo y pulsa Guardar venta.'
       );
     } else {
       setVoiceError(null);
     }
     setLastCreatedNote('Verifica los datos antes de guardar.');
+  }
+
+  function openManualMovement(mode: 'sale' | 'expense') {
+    const draft = voiceInput.trim();
+    if (draft) {
+      loadForConfirmation(draft, mode);
+      return;
+    }
+    setMovementMode(mode);
+    setPendingMovement({
+      type: mode,
+      rawText: '',
+      itemName: '',
+      amountText: '',
+      barcode: null,
+      note: '',
+      category: mode === 'expense' ? 'Mercadería' : 'Otros',
+      paymentSource: 'caja',
+    });
+    setVoiceError(null);
+    setLastCreatedNote(
+      mode === 'expense'
+        ? 'Completa concepto y monto para guardar tu egreso.'
+        : 'Completa el detalle y monto para guardar tu venta.'
+    );
   }
 
   function loadSavedProductIntoReview(item: CatalogItemDoc) {
@@ -1670,6 +1695,22 @@ export function PhoneSimulator({
             )}
 
             {/* 5. PHASE 1: CAJA (Voice Ingreso/Egreso + Camera Scan + Quick Picker + WA Close) */}
+            {screen === 'shift_pos' && !activeStore && (
+              <div className="flex-1 flex flex-col items-center justify-center p-6 text-center bg-[#F3F6FB] space-y-3">
+                <div className="text-sm font-bold text-slate-900">No hay negocio activo</div>
+                <p className="text-xs text-slate-600">
+                  Registra un negocio nuevo o inicia sesión para comenzar a registrar ingresos y egresos.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => onScreenChange('owner_auth')}
+                  className="px-4 py-2.5 rounded-xl bg-[#0E7C5B] text-white text-xs font-semibold"
+                >
+                  Ir a Dueño (Registrar / Entrar)
+                </button>
+              </div>
+            )}
+
             {screen === 'shift_pos' && activeStore && (
               <div className="flex-1 flex flex-col bg-[#F3F6FB] relative">
                 {/* Colorful Balance Hero Banner */}
@@ -2001,31 +2042,44 @@ export function PhoneSimulator({
                       </div>
                     </div>
                   ) : (
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="text"
-                        value={voiceInput}
-                        onChange={(e) => setVoiceInput(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' && voiceInput.trim()) {
-                            e.preventDefault();
-                            loadForConfirmation(voiceInput);
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={voiceInput}
+                          onChange={(e) => setVoiceInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && voiceInput.trim()) {
+                              e.preventDefault();
+                              loadForConfirmation(voiceInput);
+                            }
+                          }}
+                          placeholder={
+                            movementMode === 'expense'
+                              ? 'Ej. Compra mercadería 1000 soles'
+                              : `Escribe o escanea ${rubric.labelCatalogSingular.toLowerCase()}`
                           }
-                        }}
-                        placeholder={
-                          movementMode === 'expense'
-                            ? 'Ej. Pago gaseosas 200 soles'
-                            : `Escribe o escanea ${rubric.labelCatalogSingular.toLowerCase()}`
-                        }
-                        className="flex-1 min-w-0 px-3 py-2 text-xs rounded-xl border border-slate-200 bg-white focus:outline-none"
-                      />
+                          className="flex-1 min-w-0 px-3 py-2 text-xs rounded-xl border border-slate-200 bg-white focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => loadForConfirmation(voiceInput)}
+                          disabled={!voiceInput.trim()}
+                          className="px-2.5 py-2 text-xs font-semibold rounded-xl border border-slate-200 bg-white text-slate-800 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap shrink-0"
+                        >
+                          Revisar
+                        </button>
+                      </div>
                       <button
                         type="button"
-                        onClick={() => loadForConfirmation(voiceInput)}
-                        disabled={!voiceInput.trim()}
-                        className="px-2.5 py-2 text-xs font-semibold rounded-xl border border-slate-200 bg-white text-slate-800 hover:bg-slate-50 disabled:opacity-40 whitespace-nowrap shrink-0"
+                        onClick={() => openManualMovement(movementMode)}
+                        className={`w-full py-1.5 text-[11px] font-semibold rounded-xl border transition-colors ${
+                          movementMode === 'expense'
+                            ? 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'
+                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                        }`}
                       >
-                        Revisar
+                        {movementMode === 'expense' ? '+ Anotar egreso manual' : '+ Anotar venta manual'}
                       </button>
                     </div>
                   )}

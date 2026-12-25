@@ -128,11 +128,14 @@ export async function signOutCloud(): Promise<void> {
 }
 
 function sanitizeDocId(raw: string): string {
-  const cleaned = raw
+  const trimmed = raw.trim();
+  if (/^[a-zA-Z0-9_-]{1,128}$/.test(trimmed)) {
+    return trimmed;
+  }
+  const cleaned = trimmed
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, '_')
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
     .replace(/^_+|_+$/g, '')
     .slice(0, 100);
   return cleaned || `id_${Date.now()}`;
@@ -450,16 +453,32 @@ export async function syncStoreToCloud(
       const expId = sanitizeDocId(expense.id);
       const existingExp = await getDocFromServer(doc(db, `stores/${safeStoreId}/expenses`, expId)).catch(() => null);
       if (!existingExp || !existingExp.exists()) {
+        const cleanDesc = (expense.description || '').trim().slice(0, 160) || 'Egreso';
+        const validCat: ExpenseCategory =
+          expense.category === 'Mercadería' ||
+          expense.category === 'Personal' ||
+          expense.category === 'Servicios' ||
+          expense.category === 'Otros'
+            ? expense.category
+            : 'Otros';
+        const validSource: ExpensePaymentSource =
+          expense.paymentSource === 'externo' ? 'externo' : 'caja';
+        const numericAmount = Number(expense.amount);
+        const safeAmount = Number.isFinite(numericAmount)
+          ? Math.max(0.01, Math.min(999999, numericAmount))
+          : 0.01;
         await setDoc(doc(db, `stores/${safeStoreId}/expenses`, expId), {
-          description: expense.description.slice(0, 160),
-          amount: Math.max(0.01, Math.min(999999, expense.amount)),
-          category: expense.category,
-          paymentSource: expense.paymentSource,
+          description: cleanDesc,
+          amount: safeAmount,
+          category: validCat,
+          paymentSource: validSource,
           employeeId: sanitizeDocId(expense.employeeId || 'owner'),
-          employeeName: (expense.employeeName || 'Dueño').slice(0, 80),
+          employeeName: (expense.employeeName || 'Dueño').trim().slice(0, 80) || 'Dueño',
           shiftId: sanitizeDocId(expense.shiftId || 'owner_shift'),
-          note: expense.note ? expense.note.slice(0, 160) : null,
-          rawVoiceText: expense.rawVoiceText ? expense.rawVoiceText.slice(0, 240) : null,
+          note: expense.note?.trim() ? expense.note.trim().slice(0, 160) : null,
+          rawVoiceText: expense.rawVoiceText?.trim()
+            ? expense.rawVoiceText.trim().slice(0, 240)
+            : null,
           createdAt: serverTimestamp(),
         });
         syncedExpenses++;
